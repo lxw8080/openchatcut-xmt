@@ -26,6 +26,7 @@ import { firstGlEffect } from '../gl/clipEffects';
 import { continuousVideoAudioGroups, shareableVisualItem } from './transitionAudio';
 import { timelineItemAssetId } from './mediaAssetUsage';
 import { ItemLayer, SolidLayer, TextLayer, WatermarkLayer } from './TimelineGraphicLayers';
+import { isServerVideoDecoder, ServerVideoDecoderContext, type ServerVideoDecoder } from './serverVideoDecoder';
 
 const GRID = '#000000';
 
@@ -113,6 +114,8 @@ export type TimelineCompositionProps = Record<string, unknown> & {
   transparent?: boolean;
   /** Use @remotion/media so @remotion/web-renderer can decode media via WebCodecs. */
   browserRenderer?: boolean;
+  /** Headless server render only (set by remotion/render.mjs): the video frame decoder. */
+  serverVideoDecoder?: ServerVideoDecoder;
   /** Keep every mobile preview media element within the active frame, not its two-second pre-roll. */
   mobilePreview?: boolean;
   /** The selected clip is the Player's explicit full-fidelity GL preview target. */
@@ -464,9 +467,12 @@ export function TimelineComposition(props: TimelineCompositionProps) {
         .map((id) => props.project!.timelines.find((timeline) => timeline.id === id))
         .filter((timeline): timeline is Timeline => !!timeline)
     : [];
+  const videoDecoder = isServerVideoDecoder(props.serverVideoDecoder) ? props.serverVideoDecoder : 'webcodecs';
   return (
-    <TimelineReadinessGate key={timelineReadinessKey(props.state, dependencies)} state={props.state} dependencies={dependencies}>
-      {() => <TimelineContent {...props} timelineId={timelineId} />}
-    </TimelineReadinessGate>
+    <ServerVideoDecoderContext.Provider value={videoDecoder}>
+      <TimelineReadinessGate key={timelineReadinessKey(props.state, dependencies)} state={props.state} dependencies={dependencies}>
+        {() => <TimelineContent {...props} timelineId={timelineId} />}
+      </TimelineReadinessGate>
+    </ServerVideoDecoderContext.Provider>
   );
 }

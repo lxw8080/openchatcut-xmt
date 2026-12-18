@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AbsoluteFill, Img, Video, continueRender, delayRender, getRemotionEnvironment, useCurrentFrame, useVideoConfig } from 'remotion';
+import { AbsoluteFill, Img, OffthreadVideo, Video, continueRender, delayRender, getRemotionEnvironment, useCurrentFrame, useVideoConfig } from 'remotion';
+import { Video as MediaVideo } from '@remotion/media';
 import { createGlRuntime, type GlRuntime } from './runtime';
 import { cubeSettled, ensureCube } from './fx/cube';
 import { disposeRuntimeSlot, ensureRuntimeSlot } from './runtimeSlot';
@@ -8,10 +9,13 @@ import { glPreviewFailureReason } from './previewAdapter';
 import type { SelectedPreviewFallbackReason, SelectedPreviewStatusListener } from './previewAdapter';
 import { GLSL_TRANSITIONS } from './transitions';
 import { glEffects } from './clipEffects';
+import { sourceSize, useCapturedFrame, type CapturedFrame } from './capturedFrame';
 import { createWaitScheduler } from './waitScheduler';
 import type { AspectFit, GlslTransitionType, TimelineItem, TransitionDirection } from '../editor/types';
 import { backgroundFillAppearanceFor, backgroundFillFilter } from '../editor/backgroundFill';
 import { appearanceAt, clipGeometryAt, clipOpacityAt } from '../editor/clipFade';
+import { flexCropRect, hasFlexCrop } from '../editor/flexCrop';
+import { offthreadTrimBefore, offthreadVideoTransparent, useRuntimeVideoDecoder, type ServerVideoDecoder } from '../editor/serverVideoDecoder';
 import { zoomAt } from '../editor/zoom';
 import { clampVisualBorderRadius, visibleVisualFrameRect } from '../editor/visualFrameGeometry';
 
@@ -50,18 +54,14 @@ interface GlTransitionProps {
 }
 
 type MediaEl = HTMLVideoElement | HTMLImageElement;
+/** What a staging canvas draws: a live element, or a render's captured frame. */
+type InputSource = MediaEl | HTMLCanvasElement;
 
 const isReady = (el: MediaEl): boolean =>
   el instanceof HTMLVideoElement ? el.readyState >= 2 && !el.seeking : el.complete;
 
-function mediaSize(el: MediaEl): { width: number; height: number } {
-  return el instanceof HTMLVideoElement
-    ? { width: el.videoWidth, height: el.videoHeight }
-    : { width: el.naturalWidth, height: el.naturalHeight };
-}
-
-function drawPlaced(ctx: CanvasRenderingContext2D, el: MediaEl, fit: AspectFit, overscan = 1): void {
-  const source = mediaSize(el);
+function drawPlaced(ctx: CanvasRenderingContext2D, el: InputSource, fit: AspectFit, overscan = 1): void {
+  const source = sourceSize(el);
   if (!source.width || !source.height) return;
   const scale = (fit === 'cover'
     ? Math.max(ctx.canvas.width / source.width, ctx.canvas.height / source.height)
@@ -73,7 +73,7 @@ function drawPlaced(ctx: CanvasRenderingContext2D, el: MediaEl, fit: AspectFit, 
 
 function drawMediaFrame(
   ctx: CanvasRenderingContext2D,
-  el: MediaEl,
+  el: InputSource,
   fit: AspectFit,
   item: TimelineItem,
   backgroundFill: boolean,
@@ -101,20 +101,17 @@ function drawMediaFrame(
   // other clips opacity is still applied once after the effect graph.
   if (opaqueBackdrop) ctx.globalAlpha = clipOpacityAt(item, localFrame);
 
-  const appearance = appearanceAt(item, localFrame, false);
+  const appearance = appearanceAt(item, localFrame, false, { width, height });
   const geometry = clipGeometryAt(item, localFrame);
   ctx.translate(width / 2 + geometry.x * width / 100, height / 2 + geometry.y * height / 100);
   ctx.rotate(geometry.rotation * Math.PI / 180);
   ctx.scale(geometry.scaleX, geometry.scaleY);
   ctx.translate(-width / 2, -height / 2);
   const crop = item.transform?.crop;
-  if (crop) {
-    const x = (crop.left ?? 0) * width;
-    const y = (crop.top ?? 0) * height;
-    const cropWidth = width - x - (crop.right ?? 0) * width;
-    const cropHeight = height - y - (crop.bottom ?? 0) * height;
+  if (hasFlexCrop(crop)) {
+    const cropBox = flexCropRect(crop, width, height);
     ctx.beginPath();
-    ctx.rect(x, y, Math.max(0, cropWidth), Math.max(0, cropHeight));
+    ctx.rect(cropBox.x, cropBox.y, cropBox.width, cropBox.height);
     ctx.clip();
   }
   if (item.zoom) {
@@ -124,7 +121,7 @@ function drawMediaFrame(
     ctx.translate(-zoom.focalX * width, -zoom.focalY * height);
   }
   const foregroundFit = backgroundFill ? 'contain' : fit;
-  const rect = visibleVisualFrameRect({ width, height }, mediaSize(el), foregroundFit);
+  const rect = visibleVisualFrameRect({ width, height }, sourceSize(el), foregroundFit);
   const radius = clampVisualBorderRadius(appearance.borderRadius, rect);
   if (radius) {
     ctx.beginPath();
@@ -136,23 +133,44 @@ function drawMediaFrame(
   ctx.restore();
 }
 
-function MediaSource({ item, trim, fit, elRef }: { item: TimelineItem; trim: number; fit: AspectFit; elRef: React.MutableRefObject<MediaEl | null> }) {
+function MediaSource({ item, trim, fit, elRef, decoder, onVideoFrame }: {
+  item: TimelineItem;
+  trim: number;
+  fit: AspectFit;
+  elRef: React.MutableRefObject<MediaEl | null>;
+  /** A render's decoder, which hands every decoded frame to onVideoFrame; null in the Player. */
+  decoder: ServerVideoDecoder | null;
+  onVideoFrame: (source: CanvasImageSource) => void;
+}) {
+  const { fps } = useVideoConfig();
   const style: React.CSSProperties = { width: '100%', height: '100%', objectFit: fit };
   if (item.kind === 'image') {
     // impeccable-disable-next-line broken-image -- Remotion Img component, src comes from item runtime injection
     return <Img ref={elRef as React.MutableRefObject<HTMLImageElement | null>} src={item.src!} style={style} />;
   }
   // Muted: the original clip sequences own audio; this element only feeds GL textures.
+  if (decoder === 'offthread') {
+    return <OffthreadVideo src={item.src!} trimBefore={offthreadTrimBefore(trim, fps)} playbackRate={item.playbackRate ?? 1} muted
+      transparent={offthreadVideoTransparent(item.src!)} onVideoFrame={onVideoFrame} style={style} />;
+  }
+  if (decoder === 'webcodecs') {
+    return <MediaVideo src={item.src!} trimBefore={trim} playbackRate={item.playbackRate ?? 1} muted headless onVideoFrame={onVideoFrame} />;
+  }
   return <Video ref={elRef as React.MutableRefObject<HTMLVideoElement | null>} src={item.src!} trimBefore={trim} playbackRate={item.playbackRate ?? 1} muted style={style} />;
 }
 
 export function GlTransition({ type, direction, L, windowStart, outgoing, incoming, trimOut, trimIn, width, height, fit, outgoingBackgroundFill = false, incomingBackgroundFill = false, outgoingOpaqueBackdrop = false, incomingOpaqueBackdrop = false, customFrag, customUniforms, previewTargetId, onPreviewStatus, onReadyChange }: GlTransitionProps) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const rendering = getRemotionEnvironment().isRendering;
+  const runtimeDecoder = useRuntimeVideoDecoder();
+  const inputDecoder = rendering ? runtimeDecoder : null;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const runtimeRef = useRef<GlRuntime | null>(null);
   const outRef = useRef<MediaEl | null>(null);
   const inRef = useRef<MediaEl | null>(null);
+  const { capturedRef: outCapturedRef, onVideoFrame: captureOutgoing } = useCapturedFrame(frame);
+  const { capturedRef: inCapturedRef, onVideoFrame: captureIncoming } = useCapturedFrame(frame);
   const failedAdapterRef = useRef<{ definitionKey: string; reason: SelectedPreviewFallbackReason } | null>(null);
   const hasRenderedFrameRef = useRef(false);
   const [hasRenderedFrame, setHasRenderedFrame] = useState(false);
@@ -205,10 +223,9 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
     if (!canvas || !def) return;
     // Headless export waits for both sources and LUTs. Player preview keeps the
     // effect-aware timeline composition visible until an exact GL frame exists.
-    const blockForExport = getRemotionEnvironment().isRendering;
-    const handle = blockForExport ? delayRender(`gl-transition ${type} f${frame}`) : null;
+    const handle = rendering ? delayRender(`gl-transition ${type} f${frame}`) : null;
     let done = false;
-    const wait = createWaitScheduler(blockForExport);
+    const wait = createWaitScheduler(rendering);
     const report = (phase: 'waiting' | 'ready' | 'fallback', fallbackReason?: SelectedPreviewFallbackReason) => {
       onReadyChange?.(phase === 'ready');
       if (!previewTargetId || !onPreviewStatus) return;
@@ -252,10 +269,21 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
       waitingReported = true;
       report('fallback', 'media-loading');
     };
+    // A render draws a video input only from the frame its decoder captured for
+    // this frame. Images, and the Player's live elements, report readiness.
+    const inputSource = (
+      item: TimelineItem,
+      elRef: React.MutableRefObject<MediaEl | null>,
+      captured: CapturedFrame | null,
+    ): InputSource | null => {
+      if (rendering && item.kind !== 'image') return captured?.frame === frame ? captured.canvas : null;
+      const el = elRef.current;
+      return el && isReady(el) ? el : null;
+    };
     const tick = () => {
-      const outgoingSource = outRef.current;
-      const incomingSource = inRef.current;
-      if (!outgoingSource || !incomingSource || !isReady(outgoingSource) || !isReady(incomingSource)
+      const outgoingSource = inputSource(outgoing, outRef, outCapturedRef.current);
+      const incomingSource = inputSource(incoming, inRef, inCapturedRef.current);
+      if (!outgoingSource || !incomingSource
         || activeEffects.some(({ def: effect }) => effect.cube && !cubeSettled(effect.cube))) {
         hideCanvas();
         reportWaiting();
@@ -339,9 +367,9 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
       finish();
     };
   }, [
-    definitionKey, def, direction, fit, fps, frame, height, incoming, incomingBackgroundFill, incomingOpaqueBackdrop,
-    incomingEffects, L, onPreviewStatus, onReadyChange, outgoing, outgoingBackgroundFill, outgoingOpaqueBackdrop, outgoingEffects,
-    previewTargetId, staging, type, width, windowStart,
+    definitionKey, def, direction, fit, fps, frame, height, incoming, incomingBackgroundFill, inCapturedRef, incomingOpaqueBackdrop,
+    incomingEffects, L, onPreviewStatus, onReadyChange, outCapturedRef, outgoing, outgoingBackgroundFill, outgoingOpaqueBackdrop, outgoingEffects,
+    previewTargetId, rendering, staging, type, width, windowStart,
   ]);
 
   useEffect(() => () => {
@@ -352,10 +380,10 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
     <AbsoluteFill>
       <AbsoluteFill aria-hidden style={{ opacity: 0, pointerEvents: 'none' }}>
         <AbsoluteFill>
-          <MediaSource item={outgoing} trim={trimOut} fit={fit} elRef={outRef} />
+          <MediaSource item={outgoing} trim={trimOut} fit={fit} elRef={outRef} decoder={inputDecoder} onVideoFrame={captureOutgoing} />
         </AbsoluteFill>
         <AbsoluteFill>
-          <MediaSource item={incoming} trim={trimIn} fit={fit} elRef={inRef} />
+          <MediaSource item={incoming} trim={trimIn} fit={fit} elRef={inRef} decoder={inputDecoder} onVideoFrame={captureIncoming} />
         </AbsoluteFill>
       </AbsoluteFill>
       <canvas
