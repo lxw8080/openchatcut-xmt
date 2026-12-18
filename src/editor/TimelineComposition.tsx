@@ -1,7 +1,7 @@
 import { StaticMgMeasure } from './StaticMgMeasure';
 import { mgLayoutEnabled } from './mgLayoutGeometry';
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import { AbsoluteFill, Sequence, getRemotionEnvironment, useCurrentFrame } from 'remotion';
+import { AbsoluteFill, Sequence, useCurrentFrame, useRemotionEnvironment } from 'remotion';
 import { CaptionsLayer } from '../captions/CaptionsLayer';
 import { GlTransition } from '../gl/GlTransition';
 import { ALL_FX, registerCustomFx } from '../gl/fx/effects';
@@ -177,8 +177,8 @@ function TimelineContent({ state, project, transparent, browserRenderer = false,
   // Preview mounts each clip 2s in advance (freezes first frame + transparency): video elements seek/decode in advance, GL compiles in advance,
   // Eliminate the "last frame stuck" caused by cold start of three media elements at the starting point of the cut point/transition window in the same frame.
   // Headless export renders deterministically frame by frame, preheating will only slow down the export, set to 0.
-  const environment = getRemotionEnvironment();
-  const premountFrames = environment.isRendering || mobilePreview ? 0 : Math.round(state.fps * 2);
+  const environment = useRemotionEnvironment();
+  const premountFrames = environment.isRendering || browserRenderer || mobilePreview ? 0 : Math.round(state.fps * 2);
   const videoAudioGroups = continuousVideoAudioGroups(ordered, state.transitions);
   const groupedVideoIds = new Set(videoAudioGroups.flatMap((group) => group.map((item) => item.id)));
 

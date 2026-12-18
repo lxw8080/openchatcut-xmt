@@ -27,7 +27,21 @@ try {
   const wake = new Wake(); resolveWake(wake);
   await Promise.resolve();
   session.event({ type: 'stage', stage: 'rendering', attempt: 1 });
-  session.progress(50);
+  session.renderPhase('webfs-start', { outputTarget: 'web-fs', useHtmlInCanvas: false });
+  session.renderPhase('frame0-wait-ready', {
+    scope: {
+      remotion_renderReady: false,
+      remotion_delayRenderHandles: [1],
+      remotion_delayRenderTimeouts: { '1': { label: 'Loading video 823' } },
+    },
+  });
+  clock += 9000;
+  session.progress(0, 1);
+  assert.equal(posts.at(-1)?.renderPhase, 'frame0-wait-ready');
+  assert.equal(posts.at(-1)?.renderedFrames, 1);
+  assert.match(String(posts.at(-1)?.renderDetail ?? ''), /target=web-fs.*Loading video 823/);
+  session.renderPhase('frame0-done');
+  session.progress(50, 50);
   assert.equal(interruptedBrowserExport(), null, 'opening the dialog must not classify a live session as interrupted');
   clock += 2000; doc.hidden = true; doc.dispatchEvent(new Event('visibilitychange'));
   clock += 10_000; await wake.release(); doc.hidden = false; doc.dispatchEvent(new Event('visibilitychange'));

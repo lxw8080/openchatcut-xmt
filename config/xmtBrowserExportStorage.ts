@@ -28,6 +28,40 @@ export function adaptBrowserExportStorage(code: string): string {
     code = code.slice(0, closing) + '});' + code.slice(closing + 2);
   }
   const helper = fileURLToPath(new URL('../src/export/browserExportProbe.ts', import.meta.url));
+  // Frame-0 sub-stage observability: only fires on init and the first frame so
+  // frames 1..N incur zero overhead while 0% stalls pinpoint the exact blocker.
+  replaceOnce(
+    'const webFsTarget = outputTarget === "web-fs" ? await createWebFsTarget() : null;',
+    'globalThis.__XMT_EXPORT_RENDER_PHASE__?.("webfs-start", { outputTarget, useHtmlInCanvas });\n    const webFsTarget = outputTarget === "web-fs" ? await createWebFsTarget() : null;',
+  );
+  replaceOnce(
+    'await waitForRenderReady();\n        if (signal?.aborted) {\n          throw new Error("renderMediaOnWeb() was cancelled");\n        }\n        const videoSampleSource =',
+    'globalThis.__XMT_EXPORT_RENDER_PHASE__?.("wait-ready-init", { scope: delayRenderScope });\n        await waitForRenderReady();\n        if (signal?.aborted) {\n          throw new Error("renderMediaOnWeb() was cancelled");\n        }\n        const videoSampleSource =',
+  );
+  replaceOnce(
+    'await outputWithCleanup.output.start();',
+    'globalThis.__XMT_EXPORT_RENDER_PHASE__?.("output-start");\n        await outputWithCleanup.output.start();',
+  );
+  replaceOnce(
+    'for (let frame = realFrameRange[0];frame <= realFrameRange[1]; frame++) {\n          if (signal?.aborted) {\n            throw new Error("renderMediaOnWeb() was cancelled");\n          }\n          timeUpdater.current?.update(frame);\n          await waitForRenderReady();',
+    'for (let frame = realFrameRange[0];frame <= realFrameRange[1]; frame++) {\n          if (signal?.aborted) {\n            throw new Error("renderMediaOnWeb() was cancelled");\n          }\n          if (frame === realFrameRange[0]) globalThis.__XMT_EXPORT_RENDER_PHASE__?.("frame0-wait-ready", { scope: delayRenderScope });\n          timeUpdater.current?.update(frame);\n          await waitForRenderReady();',
+  );
+  replaceOnce(
+    'const layer = await createLayer({',
+    'if (frame === realFrameRange[0]) globalThis.__XMT_EXPORT_RENDER_PHASE__?.("frame0-create-layer");\n            const layer = await createLayer({',
+  );
+  replaceOnce(
+    'const audio = muted ? null : onlyInlineAudio({',
+    'if (frame === realFrameRange[0]) globalThis.__XMT_EXPORT_RENDER_PHASE__?.("frame0-audio-mix");\n          const audio = muted ? null : onlyInlineAudio({',
+  );
+  replaceOnce(
+    'await Promise.all(encodingPromises);',
+    'if (frame === realFrameRange[0]) globalThis.__XMT_EXPORT_RENDER_PHASE__?.("frame0-encode");\n          await Promise.all(encodingPromises);',
+  );
+  replaceOnce(
+    'progress.encodedFrames++;',
+    'progress.encodedFrames++;\n          if (frame === realFrameRange[0]) globalThis.__XMT_EXPORT_RENDER_PHASE__?.("frame0-done");',
+  );
   return `import { withBrowserOutputStorage } from ${JSON.stringify(helper)};\n${code}`;
 }
 

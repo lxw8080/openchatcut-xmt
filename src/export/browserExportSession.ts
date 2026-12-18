@@ -11,13 +11,23 @@ export interface BrowserLifecycle {
 }
 interface RecordData {
   id: string; sequence: number; status: string; startedAt: number; updatedAt: number;
-  elapsedMs: number; hiddenMs: number; stage: string; encodedFrames: number;
+  elapsedMs: number; hiddenMs: number; stage: string; encodedFrames: number; renderedFrames: number;
+  renderPhase?: string; renderDetail?: string;
   routes: DecoderRoute[]; error?: string; outputBytes?: number; attempt: number;
   source?: string;
   materials: { source: string; state: string; stage?: string; reasons: string[] }[];
   lifecycle: BrowserLifecycle; stageMs: Record<string, number>;
   events: { stage: string; updatedAt: number; visibility: string }[];
   output?: unknown; encoder?: unknown; build: string; revision: string; environment: object;
+}
+interface RenderPhaseInfo {
+  outputTarget?: string | null;
+  useHtmlInCanvas?: boolean;
+  scope?: {
+    remotion_renderReady?: boolean;
+    remotion_delayRenderTimeouts?: Record<string, { label?: string }>;
+    remotion_delayRenderHandles?: unknown[];
+  };
 }
 const active = new Set<string>();
 const recovered = new Map<string, RecordData>();
@@ -37,12 +47,14 @@ function persist(key: string, value: RecordData) {
     }
   }
 }
-function send(record: RecordData, host: ReturnType<typeof xmtHost>) {
+function send(record: RecordData, host: ReturnType<typeof xmtHost>, useKeepalive = false) {
   if (!host) return;
-  // Small bounded snapshots also fit the browser's keepalive budget at pagehide.
+  // Keepalive is reserved for pagehide/terminal snapshots; routine heartbeats
+  // run while the page is open and must not exhaust Chromium's 64 KiB keepalive pool.
   const body = JSON.stringify(record);
+  const keepalive = useKeepalive && new TextEncoder().encode(body).length <= 60_000;
   try { void fetch(`/editor/api/jobs/${host.jobId}/export-attempts`, {
-    method: 'POST', credentials: 'same-origin', keepalive: new TextEncoder().encode(body).length <= 60_000,
+    method: 'POST', credentials: 'same-origin', keepalive,
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': host.csrfToken }, body,
   }).catch(() => {}); } catch { /* Observations must never interrupt rendering. */ }
 }
@@ -61,7 +73,7 @@ export function interruptedBrowserExport(): RecordData | null {
     record.error = '页面已重新加载，上次浏览器导出未完成；当前没有可续接的分段文件。';
     record.sequence += 1;
     persist(key, record);
-    send(record, host);
+    send(record, host, true);
   }
   if (record.status === 'interrupted') recovered.set(key, record);
   else recovered.delete(key);
@@ -91,11 +103,25 @@ export function startBrowserExportSession({ signal, onStatus, revision = 'unknow
   let wakeState: BrowserLifecycle['wakeLock'] = 'unavailable';
   let stageStart = began;
   let lastSent = 0;
+  let activeDelayScope: RenderPhaseInfo['scope'] | undefined;
+  let renderInitSummary = '';
+  const describePendingDelays = (): string => {
+    if (!activeDelayScope) return renderInitSummary;
+    const timeouts = activeDelayScope.remotion_delayRenderTimeouts ?? {};
+    const labels = Object.values(timeouts).map((entry) => entry?.label).filter((v): v is string => Boolean(v));
+    const ready = activeDelayScope.remotion_renderReady === true;
+    const handles = Array.isArray(activeDelayScope.remotion_delayRenderHandles)
+      ? activeDelayScope.remotion_delayRenderHandles.length : 0;
+    const summary = labels.length
+      ? `ready=${ready} handles=${handles} [${labels.slice(0, 4).join('; ')}]`
+      : `ready=${ready} handles=${handles}`;
+    return [renderInitSummary, summary].filter(Boolean).join(' | ').slice(0, 500);
+  };
   const id = globalThis.crypto?.randomUUID?.() ?? `export-${began}-${Math.random().toString(36).slice(2)}`;
   const key = host ? keyFor(host.jobId) : '';
   const record: RecordData = {
     id, sequence: 0, status: 'running', startedAt: began, updatedAt: began,
-    elapsedMs: 0, hiddenMs: 0, stage: 'capability-check', encodedFrames: 0,
+    elapsedMs: 0, hiddenMs: 0, stage: 'capability-check', encodedFrames: 0, renderedFrames: 0,
     routes: [], materials: [], events: [], stageMs: {}, attempt: 1, lifecycle: { visibility: doc?.hidden ? 'hidden' : 'visible', wakeLock: wakeState, hiddenMs },
     build: import.meta.url.split('/').at(-1) ?? 'unknown', revision,
     environment: { ua: nav?.userAgent, hardwareConcurrency: nav?.hardwareConcurrency,
@@ -104,18 +130,22 @@ export function startBrowserExportSession({ signal, onStatus, revision = 'unknow
       mediaCapabilities: Boolean(nav?.mediaCapabilities?.decodingInfo), wakeLockAvailable: Boolean(nav?.wakeLock?.request) },
   };
   active.add(id);
-  const snapshot = (force = false) => {
+  const snapshot = (force = false, useKeepalive = false) => {
     const clock = now();
     record.updatedAt = clock;
     record.elapsedMs = Math.max(0, clock - began);
     record.hiddenMs = hiddenMs + (hiddenSince === undefined ? 0 : Math.max(0, clock - hiddenSince));
     record.lifecycle = { visibility: hiddenSince === undefined ? 'visible' : 'hidden', wakeLock: wakeState,
       hiddenMs, ...(hiddenSince !== undefined ? { hiddenSince } : {}), ...(wasInterrupted ? { interrupted: true } : {}) };
-    if (force || clock - lastSent >= 5000) {
+    if (record.stage === 'rendering' && record.encodedFrames === 0 && record.renderPhase) {
+      const detail = describePendingDelays();
+      if (detail) record.renderDetail = detail;
+    }
+    if (force || clock - lastSent >= 8000) {
       lastSent = clock;
       record.sequence += 1;
       if (key) persist(key, record);
-      send(record, host);
+      send(record, host, useKeepalive || record.status !== 'running');
     }
   };
   const lifecycle = () => {
@@ -158,12 +188,12 @@ export function startBrowserExportSession({ signal, onStatus, revision = 'unknow
     message: `页面切入后台或熄屏后导出中断，未自动重新渲染。请保持页面在前台后重试。${cause instanceof Error ? ` 原因：${cause.message}` : ''}`,
   }));
   const pagehide = (event: PageTransitionEvent) => {
-    snapshot(true);
+    snapshot(true, true);
     if (!event.persisted) controller.abort(interrupted(new Error('页面已离开')));
   };
   doc?.addEventListener('visibilitychange', visibility);
   if (typeof window !== 'undefined') window.addEventListener?.('pagehide', pagehide);
-  const heartbeat = setInterval(() => snapshot(), 5000);
+  const heartbeat = setInterval(() => snapshot(), 8000);
   (heartbeat as unknown as { unref?: () => void }).unref?.();
   lifecycle();
   void acquire();
@@ -197,9 +227,21 @@ export function startBrowserExportSession({ signal, onStatus, revision = 'unknow
       snapshot();
       onStatus?.(event);
     },
-    progress(frames: number) {
+    renderPhase(phase: string, info?: RenderPhaseInfo) {
+      record.renderPhase = phase;
+      if (info?.outputTarget !== undefined || info?.useHtmlInCanvas !== undefined) {
+        renderInitSummary = `target=${info.outputTarget ?? 'none'} htmlInCanvas=${Boolean(info.useHtmlInCanvas)}`;
+      }
+      if (info?.scope) activeDelayScope = info.scope;
+      else if (phase === 'frame0-done') activeDelayScope = undefined;
+      const detail = describePendingDelays();
+      if (detail) record.renderDetail = detail;
+      if (phase === 'frame0-done') snapshot();
+    },
+    progress(frames: number, renderedFrames?: number) {
       if (!doc?.hidden && frames > record.encodedFrames) backgroundSinceProgress = false;
       record.encodedFrames = frames;
+      if (typeof renderedFrames === 'number' && renderedFrames >= 0) record.renderedFrames = renderedFrames;
       snapshot();
     },
     checkFailure(error: unknown) {
@@ -213,7 +255,7 @@ export function startBrowserExportSession({ signal, onStatus, revision = 'unknow
       if (error) record.error = (error instanceof Error ? error.message : String(error)).slice(0, 600);
       record.outputBytes = bytes;
       record.stageMs[record.stage] = (record.stageMs[record.stage] ?? 0) + Math.max(0, now() - stageStart);
-      snapshot(true);
+      snapshot(true, true);
       if (wasInterrupted) onStatus?.({ type: 'lifecycle', lifecycle: { ...record.lifecycle } });
       active.delete(id);
       clearInterval(heartbeat);

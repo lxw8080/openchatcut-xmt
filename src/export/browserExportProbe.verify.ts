@@ -83,5 +83,6 @@ const upstream = readFileSync(new URL('../../node_modules/@remotion/web-renderer
 const adapted = adaptBrowserExportStorage(upstream);
 await transform(adapted, { loader: 'js', format: 'esm' });
 assert.equal(adapted.split('withBrowserOutputStorage(async () =>').length - 1, 3);
+assert.equal(adapted.split('__XMT_EXPORT_RENDER_PHASE__').length - 1, 8);
 assert.throws(() => adaptBrowserExportStorage(adapted), /drift/);
 console.log('browserExportProbe.verify: OK (deadlines, cancellation, optional hint, capability errors, upstream storage adapter)');

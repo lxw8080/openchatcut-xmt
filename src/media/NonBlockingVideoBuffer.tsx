@@ -1,5 +1,5 @@
 import { useContext, useMemo, type ReactNode } from 'react';
-import { Internals, getRemotionEnvironment } from 'remotion';
+import { Internals, useRemotionEnvironment } from 'remotion';
 
 // In the live player a video that cannot produce its next frame in time puts the
 // whole player into buffering, which pauses every <audio>: on a busy timeline the
@@ -10,7 +10,8 @@ const NEVER_BLOCK = () => ({ unblock: () => {} });
 
 export function NonBlockingVideoBuffer({ children }: { children: ReactNode }) {
   const buffer = useContext(Internals.BufferingContextReact);
+  const environment = useRemotionEnvironment();
   const value = useMemo(() => (buffer ? { ...buffer, addBlock: NEVER_BLOCK } : null), [buffer]);
-  if (!value || getRemotionEnvironment().isRendering) return <>{children}</>;
+  if (!value || environment.isRendering) return <>{children}</>;
   return <Internals.BufferingContextReact.Provider value={value}>{children}</Internals.BufferingContextReact.Provider>;
 }

@@ -34,6 +34,15 @@ interface ExportFlagWindow {
   __XMT_EXPORT_SIGNAL__?: AbortSignal;
   __XMT_EXPORT_DECODER_BANK_LIMIT__?: number;
   __XMT_EXPORT_OPEN_SOURCE__?: (src: string, signal?: AbortSignal, timeInSeconds?: number) => Promise<void>;
+  __XMT_EXPORT_RENDER_PHASE__?: (phase: string, info?: {
+    outputTarget?: string | null;
+    useHtmlInCanvas?: boolean;
+    scope?: {
+      remotion_renderReady?: boolean;
+      remotion_delayRenderTimeouts?: Record<string, { label?: string }>;
+      remotion_delayRenderHandles?: unknown[];
+    };
+  }) => void;
 }
 
 
@@ -280,6 +289,7 @@ async function executeBrowserRender(
     w.__XMT_EXPORT_DECODER_SEQ__ = 0;
     w.__XMT_EXPORT_SIGNAL__ = signal;
     w.__XMT_EXPORT_DECODER_BANK_LIMIT__ = browserDecoderBankBudget(state, project);
+    w.__XMT_EXPORT_RENDER_PHASE__ = (phase, info) => session.renderPhase?.(phase, info);
     try {
       const { TimelineComposition } = await (options.loadComposition ?? (() => import('../editor/TimelineComposition')))();
       throwIfAborted(signal);
@@ -309,7 +319,7 @@ async function executeBrowserRender(
         scale: config.scale,
         signal,
         onProgress: (progress) => {
-          session.progress(progress.encodedFrames);
+          session.progress(progress.encodedFrames, progress.renderedFrames);
           onProgress?.(progress);
           runtime?.noteProgress?.(attemptToken, progress);
         },
@@ -342,6 +352,7 @@ async function executeBrowserRender(
       delete w.__XMT_EXPORTING__;
       delete w.__XMT_EXPORT_SIGNAL__;
       delete w.__XMT_EXPORT_DECODER_BANK_LIMIT__;
+      delete w.__XMT_EXPORT_RENDER_PHASE__;
     }
   };
   const startedAt = performance.now();
