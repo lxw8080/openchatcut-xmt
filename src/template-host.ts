@@ -74,10 +74,14 @@ const HostReact = new Proxy(React, {
 });
 
 // The only globals a template legitimately needs (verified across all 211).
-const WHITELIST: Record<string, unknown> = {
-  React: HostReact, useCurrentFrame, useVideoConfig, interpolate, interpolateColors,
-  spring, Easing, random, Img, Video, Audio, Sequence, AbsoluteFill, staticFile,
-};
+// Resolved lazily at evaluation time so module init order / circular chunks can
+// never snapshot an uninitialized Remotion binding as undefined.
+function getWhitelist(): Record<string, unknown> {
+  return {
+    React: HostReact, useCurrentFrame, useVideoConfig, interpolate, interpolateColors,
+    spring, Easing, random, Img, Video, Audio, Sequence, AbsoluteFill, staticFile,
+  };
+}
 
 // Everything reachable that a template must NOT touch → shadowed to undefined.
 // NB: 'eval' and 'arguments' are reserved in strict mode and CANNOT be
@@ -141,8 +145,9 @@ function templateName(code: string): string {
 }
 
 function evaluateTemplate(transpiled: string, name: string): MgComponent {
-  const names = [...Object.keys(WHITELIST), ...SHADOW];
-  const values = [...Object.values(WHITELIST), ...SHADOW.map(() => undefined)];
+  const whitelist = getWhitelist();
+  const names = [...Object.keys(whitelist), ...SHADOW];
+  const values = [...Object.values(whitelist), ...SHADOW.map(() => undefined)];
   const factory = new Function(...names, `"use strict";\n${transpiled}\n;return ${name};`);
   return factory(...values) as MgComponent;
 }

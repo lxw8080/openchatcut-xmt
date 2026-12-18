@@ -54,6 +54,9 @@ function excludeUserMediaFromBuild(): Plugin {
 // https://vite.dev/config/
 export default defineConfig(() => {
   return {
+    // xmt 宿主页从 /static/editor/editor.js 加载产物；显式设置 base 防止 Vite
+    // modulepreload 向根路径 /editor-*.js 发 404。
+    base: '/static/editor/',
     define: {
       __APP_VERSION__: JSON.stringify(appPackage.version),
       __CONFIGURED_CAPS__: JSON.stringify(FORK_CONFIGURED_CAPS),
@@ -93,6 +96,9 @@ export default defineConfig(() => {
             groups: [
               { name: 'babel', test: /node_modules[\\/]@babel[\\/]standalone/, priority: 30, includeDependenciesRecursively: false },
               { name: 'templates', test: /openchatcut-templates\.json/, priority: 25, includeDependenciesRecursively: false },
+              // xmt 注入到 @remotion/media 与 @remotion/web-renderer 的零依赖叶子探针，
+              // 单独成片以彻底斩断 remotion 分片 → 业务共享分片 → template-host → remotion 的循环导入。
+              { name: 'xmt-export-probes', test: /src[\\/]export[\\/](?:browserDecoderProbe|browserExportProbe|exportFailure)\.ts$/, priority: 22, includeDependenciesRecursively: false },
               // mediabunny 单独成片：xmt 侧的产物检查要能分清「@remotion/media 的 sink 工厂
               // 带着解码预检钩子」与「mediabunny 本体一个字节没动」（见 config/xmtDecoderProbe.ts）。
               { name: 'mediabunny', test: /node_modules[\\/]mediabunny[\\/]/, priority: 21, includeDependenciesRecursively: false },
