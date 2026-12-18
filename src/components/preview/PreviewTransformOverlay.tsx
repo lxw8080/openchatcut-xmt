@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react';
 import type { PlayerRef } from '@remotion/player';
-import type { ClipCrop, ClipTransform, KeyframeProp, TimelineItem, TimelineState } from '../../editor/types';
+import type { FlexCrop, ClipTransform, KeyframeProp, TimelineItem, TimelineState } from '../../editor/types';
 import { cornerScale, mgLayoutEnabled } from '../../editor/mgLayoutGeometry';
 import { t } from '../../i18n/locale';
 import {
@@ -18,7 +18,9 @@ import {
   hitPreviewCandidates,
   movePreviewTransform,
   previewCandidateGeometry,
+  previewClientDelta,
   previewEdgeMidpoints,
+  previewPointerFromClient,
   rotatePreviewTransform,
   uniformScaleAxesPreviewTransform,
   visiblePreviewCandidates,
@@ -55,15 +57,14 @@ interface GestureState {
   /** When mode is crop-edge, which edge is being dragged. */
   edge?: PreviewScaleEdge;
   /** Crop snapshot at pointer-down (edge crop keeps the opposite side fixed). */
-  startCrop?: ClipCrop;
+  startCrop?: FlexCrop;
   corner?: number;
   baseRect?: {x:number;y:number;width:number;height:number};
-  startUi: PreviewPoint;
-  /** Latest pointer position in overlay UI space (for Shift keyup/keydown without move). */
-  lastUi: PreviewPoint;
-  startComposition: PreviewPoint;
+  /** Viewport client coords — not overlay-relative, so inspector layout cannot fake a drag. */
+  startClient: PreviewPoint;
+  /** Latest pointer position in viewport client coords (for Shift keyup/keydown without move). */
+  lastClient: PreviewPoint;
   center: PreviewPoint;
-  previewSize: PreviewSize;
   transform: EffectivePreviewTransform;
   localFrame: number;
   moved: boolean;
@@ -76,25 +77,16 @@ interface PendingValues {
   localFrame: number;
   values: Partial<Record<TransformWriteProp, number>>;
   /** Edge crop writes the full crop object (or undefined to clear). */
-  crop?: ClipCrop | undefined;
+  crop?: FlexCrop | undefined;
   cropTouched?: boolean;
 }
 
 const CLICK_TOLERANCE = 4;
 const DRAG_THRESHOLD = 3;
 
-const uiPoint = (event: ReactPointerEvent, rect: DOMRect): PreviewPoint => ({
-  x: event.clientX - rect.left,
-  y: event.clientY - rect.top,
-});
-
-const compositionPoint = (
-  point: PreviewPoint,
-  rect: DOMRect,
-  state: Pick<TimelineState, 'width' | 'height'>,
-): PreviewPoint => ({
-  x: rect.width > 0 ? point.x / rect.width * state.width : 0,
-  y: rect.height > 0 ? point.y / rect.height * state.height : 0,
+const clientPoint = (event: ReactPointerEvent): PreviewPoint => ({
+  x: event.clientX,
+  y: event.clientY,
 });
 
 const EDGE_HANDLES = new Set<string>(['crop-n', 'crop-s', 'crop-e', 'crop-w']);
@@ -240,15 +232,14 @@ export function PreviewTransformOverlay({
     onEndHistoryGesture();
   }, [commitPending, onEndHistoryGesture]);
 
-  const applyMoveGesture = useCallback((gesture: GestureState, shiftKey: boolean) => {
-    const delta = {
-      x: gesture.lastUi.x - gesture.startUi.x,
-      y: gesture.lastUi.y - gesture.startUi.y,
-    };
+  const applyMoveGesture = useCallback((gesture: GestureState, shiftKey: boolean, size?: PreviewSize) => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    const previewBox = size ?? (rect ? { width: rect.width, height: rect.height } : previewSize);
+    const delta = previewClientDelta(gesture.startClient, gesture.lastClient);
     const locked = constrainMoveDeltaToAxis(delta, shiftKey);
-    const moved = movePreviewTransform(gesture.transform, locked, gesture.previewSize);
+    const moved = movePreviewTransform(gesture.transform, locked, previewBox);
     queueValues({ item: gesture.item, localFrame: gesture.localFrame, values: moved });
-  }, [queueValues]);
+  }, [previewSize, queueValues]);
 
   useEffect(() => () => {
     if (commitRafRef.current) cancelAnimationFrame(commitRafRef.current);
@@ -289,15 +280,18 @@ export function PreviewTransformOverlay({
     const root = rootRef.current;
     if (!gesture || !root || gesture.pointerId !== event.pointerId) return;
     const rect = root.getBoundingClientRect();
-    const currentUi = uiPoint(event, rect);
-    const currentComposition = compositionPoint(currentUi, rect, state);
-    gesture.lastUi = currentUi;
-    const delta = { x: currentUi.x - gesture.startUi.x, y: currentUi.y - gesture.startUi.y };
+    const currentClient = clientPoint(event);
+    gesture.lastClient = currentClient;
+    const delta = previewClientDelta(gesture.startClient, currentClient);
     if (!gesture.moved && Math.hypot(delta.x, delta.y) >= DRAG_THRESHOLD) gesture.moved = true;
     if (!gesture.moved) return;
 
+    const boxSize = { width: rect.width, height: rect.height };
+    const current = previewPointerFromClient(currentClient, rect, state);
+    const start = previewPointerFromClient(gesture.startClient, rect, state);
+
     if (gesture.mode === 'move') {
-      applyMoveGesture(gesture, event.shiftKey);
+      applyMoveGesture(gesture, event.shiftKey, boxSize);
     } else if (gesture.mode === 'scale') {
       queueValues({
         item: gesture.item,
@@ -305,15 +299,15 @@ export function PreviewTransformOverlay({
         values: mgLayoutEnabled(gesture.item) && gesture.corner !== undefined && gesture.baseRect
           ? cornerScale({x:gesture.transform.x,y:gesture.transform.y,scale:gesture.transform.scale},
               {x:gesture.baseRect.x/state.width,y:gesture.baseRect.y/state.height,w:gesture.baseRect.width/state.width,h:gesture.baseRect.height/state.height},
-              gesture.corner, {x:currentComposition.x/state.width,y:currentComposition.y/state.height})
-          : uniformScaleAxesPreviewTransform(gesture.transform,gesture.center,gesture.startComposition,currentComposition),
+              gesture.corner, {x:current.composition.x/state.width,y:current.composition.y/state.height})
+          : uniformScaleAxesPreviewTransform(gesture.transform,gesture.center,start.composition,current.composition),
       });
     } else if (gesture.mode === 'crop-edge' && gesture.edge) {
       const { crop } = edgeCropPreviewTransform(
         state,
         gesture.transform,
         gesture.startCrop,
-        currentComposition,
+        current.composition,
         gesture.edge,
       );
       queueValues({
@@ -331,8 +325,8 @@ export function PreviewTransformOverlay({
           rotation: rotatePreviewTransform(
             gesture.transform.rotation,
             gesture.center,
-            gesture.startComposition,
-            currentComposition,
+            start.composition,
+            current.composition,
           ),
         },
       });
@@ -346,8 +340,8 @@ export function PreviewTransformOverlay({
     const rect = root.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     event.currentTarget.focus({ preventScroll: true });
-    const pointUi = uiPoint(event, rect);
-    const pointComposition = compositionPoint(pointUi, rect, state);
+    const pointClient = clientPoint(event);
+    const { ui: pointUi, composition: pointComposition } = previewPointerFromClient(pointClient, rect, state);
     const modeFromHandle = handleMode(event.target);
     let candidate = selectedCandidate;
     let mode: GestureMode = modeFromHandle?.mode ?? 'move';
@@ -384,11 +378,9 @@ export function PreviewTransformOverlay({
       baseRect: geometry.baseRect,
       edge,
       startCrop: candidate.item.transform?.crop,
-      startUi: pointUi,
-      lastUi: pointUi,
-      startComposition: pointComposition,
-      center: geometry.center,
-      previewSize: { width: rect.width, height: rect.height },
+      startClient: pointClient,
+      lastClient: pointClient,
+      center: { x: state.width / 2, y: state.height / 2 },
       transform: candidate.transform,
       localFrame: candidate.localFrame,
       moved: false,
@@ -433,12 +425,15 @@ export function PreviewTransformOverlay({
     const dx = top.x - selection.center.x;
     const dy = top.y - selection.center.y;
     const length = Math.hypot(dx, dy) || 1;
-    const compositionOffset = previewSize.height > 0 ? 28 * state.height / previewSize.height : 28;
+    const previewScale = previewSize.width > 0 && previewSize.height > 0
+      ? Math.min(previewSize.width / state.width, previewSize.height / state.height)
+      : 0;
+    const compositionOffset = previewScale > 0 ? 28 / previewScale : 28;
     return {
       stem: top,
       handle: { x: top.x + dx / length * compositionOffset, y: top.y + dy / length * compositionOffset },
     };
-  }, [previewSize.height, selection, state.height]);
+  }, [previewSize.height, previewSize.width, selection, state.height, state.width]);
 
   const percentPosition = (point: PreviewPoint) => ({
     left: `${point.x / state.width * 100}%`,

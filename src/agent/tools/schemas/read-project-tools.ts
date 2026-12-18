@@ -8,6 +8,7 @@ export const READ_PROJECT_TOOL_SCHEMAS: AgentToolSchema[] = [
       'Default = full overview. Narrow with view:"timeline"|"assets", timelineId, track, fromFrame/toFrame, itemId, or assetId; projectId cannot retarget this call.',
       'Unknown timeline/track references return an error. itemId/assetId are filters, so unmatched prefixes return empty item/asset arrays rather than an error.',
       'Pass code:true with assetId to include MG source code. Read at session start or after out-of-band changes; between your own edits, apply mutation deltas unless a note requests a reread.',
+      'timeline.selectedId / selectedIds / selected is the inspector selection. If the user says "the selected clip" or "this clip", use that id — do not pick an adjacent track. Video aliases are bottom-up: V1 is the bottom video track, not the top lane.',
     ].join(' '),
     input_schema: {
       type: 'object',

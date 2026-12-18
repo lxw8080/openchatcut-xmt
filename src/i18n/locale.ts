@@ -79,6 +79,7 @@ export function useT(): typeof t {
       return () => subscribers.delete(onChange);
     },
     () => snapshotVersion,
+    () => snapshotVersion,
   );
   return t;
 }

@@ -3,6 +3,10 @@ import type { TranscriptCarrier } from '../transcript/types.js';
 /** An imported media file in the project's media pool. */
 export type MediaAssetKind = 'video' | 'image' | 'audio' | 'motion-graphic' | 'gif' | 'svg';
 
+export function isTimelineMediaAssetKind(kind: MediaAssetKind): boolean {
+  return kind === 'video' || kind === 'image' || kind === 'audio' || kind === 'motion-graphic' || kind === 'gif' || kind === 'svg';
+}
+
 /** ingest-time ASR state on a pool asset ("upload and transcribe": transcribe is automatically triggered after ingest is dropped from the library,
  * asset marked "Transscription completed/failed"). Drives the media-pool badge + track_progress readiness. */
 export type AssetTranscribeStatus = 'running' | 'done' | 'failed';
@@ -68,6 +72,8 @@ export interface MediaAssetRelinkPatch {
   name?: string;
   /** Total replacement-source frames, not a request to resize timeline clips. */
   durationInFrames?: number;
+  /** Rate `durationInFrames` was counted at; a pool relink recounts it at the project rate. */
+  durationFps?: number;
   width?: number;
   height?: number;
   kind?: MediaAsset['kind'];
