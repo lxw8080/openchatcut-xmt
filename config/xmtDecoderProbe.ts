@@ -133,7 +133,11 @@ async function xmtOpenExportSource(src, signal, timeInSeconds) {
 }
 async function xmtProbeExportAudio(src, signal) {
   const sinks = makeSinks(src, void 0, void 0, { signal });
-  const abort = () => sinks.dispose();
+  let activeIter = null;
+  const abort = () => {
+    try { void activeIter?.return?.()?.catch?.(() => {}); } catch {}
+    try { sinks.dispose(); } catch {}
+  };
   signal?.addEventListener("abort", abort, { once: true });
   try {
     signal?.throwIfAborted();
@@ -153,7 +157,8 @@ async function xmtProbeExportAudio(src, signal) {
     const startedAt = performance.now();
     let frames = 0;
     const from = Math.max(0, start);
-    for await (const sample of audio.sampleSink.samples(from, from + 0.5)) {
+    activeIter = audio.sampleSink.samples(from, from + 0.5);
+    for await (const sample of activeIter) {
       try {
         frames += 1;
         signal?.throwIfAborted();
@@ -166,7 +171,8 @@ async function xmtProbeExportAudio(src, signal) {
     return { frames, elapsedMs: performance.now() - startedAt };
   } finally {
     signal?.removeEventListener("abort", abort);
-    sinks.dispose();
+    try { void activeIter?.return?.()?.catch?.(() => {}); } catch {}
+    try { sinks.dispose(); } catch {}
   }
 }
 if (typeof globalThis !== "undefined") {
