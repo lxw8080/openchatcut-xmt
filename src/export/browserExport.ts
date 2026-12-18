@@ -17,7 +17,7 @@ const DEFAULT_CAPABILITY_BITRATE_BPS = 12_000_000;
 interface ExportAccelerationRuntime {
   observeProgress?: (listener: (event: BrowserExportEvent) => void) => () => void;
   selectEncoder?: (input: { codec: string; width: number; height: number; bitrate?: number | 'high'; fps: number; signal?: AbortSignal }) =>
-    Promise<{ hardwareAcceleration: 'prefer-hardware' | 'prefer-software'; reason?: string }>;
+    Promise<{ hardwareAcceleration: 'prefer-hardware' | 'prefer-software' | 'no-preference'; reason?: string }>;
   beginAttempt?: (input: { codec: string; width: number; height: number; fps: number; bitrate?: number | 'high'; hardwareAcceleration: string; outputTarget: string }) => unknown;
   noteProgress?: (token: unknown, progress: RenderMediaOnWebProgress) => void;
   markPrepared?: (token: unknown) => void;
@@ -279,7 +279,7 @@ async function executeBrowserRender(
   options.onStatus?.({ type: 'encoder', preference: initialPreference, reason: initialReason });
   let projectPrepared = false;
   let attemptNumber = 0;
-  const attemptRender = async (hardwareAcceleration: 'prefer-hardware' | 'prefer-software') => {
+  const attemptRender = async (hardwareAcceleration: 'prefer-hardware' | 'prefer-software' | 'no-preference') => {
     attemptNumber += 1;
     const w = window as ExportFlagWindow;
     const attemptToken = runtime?.beginAttempt?.({

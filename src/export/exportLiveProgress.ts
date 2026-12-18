@@ -28,7 +28,7 @@ export interface LiveExportProgress {
   decoders: DecoderRoute[];
   decoderTotal: number;
   decoderCompleted: number;
-  encoder?: { preference: 'prefer-hardware' | 'prefer-software'; reason: string };
+  encoder?: { preference: 'prefer-hardware' | 'prefer-software' | 'no-preference'; reason: string };
   attempt: number;
   currentSource?: string;
   notice?: string;
@@ -46,7 +46,7 @@ export type BrowserExportEvent =
   | { type: 'stage'; stage: PreparationStage | 'queued' | 'rendering' | 'finalizing'; source?: string; attempt?: number }
   | { type: 'readiness'; data: { assets?: ReadinessRow[]; uploads?: ReadinessRow[] } }
   | { type: 'decoders'; total: number; completed: number; routes: DecoderRoute[] }
-  | { type: 'encoder'; preference: 'prefer-hardware' | 'prefer-software'; reason: string }
+  | { type: 'encoder'; preference: 'prefer-hardware' | 'prefer-software' | 'no-preference'; reason: string }
   | { type: 'labels'; labels: Record<string, string> }
   | { type: 'retry'; reason: string }
   | { type: 'detail'; message: string; detail?: string };
