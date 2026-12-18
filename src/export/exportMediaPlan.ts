@@ -299,42 +299,53 @@ export function collectExportMediaPlan(snapshot: unknown): ExportMediaPlan {
   });
 }
 
-async function readableFromBrowser(reference: ExportMediaReference, fetcher: typeof fetch): Promise<ExportMediaIssue | null> {
-  if (reference.source.startsWith('data:')) return null;
-  if (/^(?:file:|[A-Za-z]:[\\/])/.test(reference.source)) {
+const PREFLIGHT_FETCH_CONCURRENCY = 4;
+const PREFLIGHT_TRANSIENT_RE = /Load failed|Failed to fetch|NetworkError|network error|connection was lost/i;
+
+async function readableSourceOutcome(
+  source: string,
+  fetcher: typeof fetch,
+): Promise<Pick<ExportMediaIssue, 'code' | 'message'> | null> {
+  if (source.startsWith('data:')) return null;
+  if (/^(?:file:|[A-Za-z]:[\\/])/.test(source)) {
     return {
-      ...reference,
       code: 'unsupported_source',
-      message: `Browser export cannot read local file source: ${reference.source}`,
+      message: `Browser export cannot read local file source: ${source}`,
     };
   }
-  let response: Response | undefined;
-  try {
-    response = await fetcher(reference.source, {
-      method: 'GET',
-      headers: { Range: 'bytes=0-0' },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10_000),
-    });
-    const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
-    const htmlFallback = contentType === 'text/html';
-    const readable = (response.status === 200 || response.status === 206) && !htmlFallback;
-    return readable ? null : {
-      ...reference,
-      code: response.status === 404 || htmlFallback ? 'missing_source' : 'unreadable',
-      message: htmlFallback
-        ? `Media source resolved to HTML instead of media (HTTP ${response.status}): ${reference.source}`
-        : `Media source is not readable (HTTP ${response.status}): ${reference.source}`,
-    };
-  } catch (error) {
-    return {
-      ...reference,
-      code: 'unreadable',
-      message: `Media source is not readable: ${reference.source} (${error instanceof Error ? error.message : String(error)})`,
-    };
-  } finally {
-    await response?.body?.cancel().catch(() => undefined);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let response: Response | undefined;
+    try {
+      response = await fetcher(source, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-0' },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      });
+      const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+      const htmlFallback = contentType === 'text/html';
+      const readable = (response.status === 200 || response.status === 206) && !htmlFallback;
+      return readable ? null : {
+        code: response.status === 404 || htmlFallback ? 'missing_source' : 'unreadable',
+        message: htmlFallback
+          ? `Media source resolved to HTML instead of media (HTTP ${response.status}): ${source}`
+          : `Media source is not readable (HTTP ${response.status}): ${source}`,
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (attempt < 2 && PREFLIGHT_TRANSIENT_RE.test(msg)) {
+        await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+        continue;
+      }
+      return {
+        code: 'unreadable',
+        message: `Media source is not readable: ${source} (${msg})`,
+      };
+    } finally {
+      await response?.body?.cancel().catch(() => undefined);
+    }
   }
+  return null;
 }
 
 /** Browser-side gate. No render or server job may start until every source passes. */
@@ -343,7 +354,22 @@ export async function assertExportMediaReadable(
   fetcher: typeof fetch = fetch,
 ): Promise<ExportMediaPlan> {
   const plan = collectExportMediaPlan(snapshot);
-  const checked = await Promise.all(plan.references.map((reference) => readableFromBrowser(reference, fetcher)));
+  const uniqueSources = [...new Set(plan.references.map((reference) => reference.source))];
+  const outcomes = new Map<string, Pick<ExportMediaIssue, 'code' | 'message'> | null>();
+  let cursor = 0;
+  const workerCount = Math.min(PREFLIGHT_FETCH_CONCURRENCY, uniqueSources.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (cursor < uniqueSources.length) {
+      const index = cursor;
+      cursor += 1;
+      const source = uniqueSources[index];
+      outcomes.set(source, await readableSourceOutcome(source, fetcher));
+    }
+  }));
+  const checked = plan.references.map((reference): ExportMediaIssue | null => {
+    const outcome = outcomes.get(reference.source) ?? null;
+    return outcome ? { ...reference, ...outcome } : null;
+  });
   const issues = [...plan.issues, ...checked.filter((issue): issue is ExportMediaIssue => issue !== null)];
   if (issues.length > 0) {
     const detail = issues.map((issue) => `${issue.code}: ${issue.source}${issue.message ? ` (${issue.message})` : ''}`).join('; ');

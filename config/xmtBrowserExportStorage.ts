@@ -11,6 +11,8 @@ export function adaptBrowserExportStorage(code: string): string {
   };
   replaceOnce('const canUseWebFs = await canUseWebFsWriter();',
     'const canUseWebFs = options.outputTarget === "arraybuffer" ? false : await canUseWebFsWriter();');
+  replaceOnce('const canUse = fileHandle.createWritable !== undefined;',
+    'const canUse = typeof fileHandle.createWritable === "function" && await fileHandle.createWritable().then((w) => Promise.resolve(w.close()).then(() => true), () => false);');
   for (const [name, next] of [
     ['canUseWebFsWriter', '// src/check-webgl-support.ts'],
     ['cleanupStaleOpfsFiles', 'var createWebFsTarget ='],

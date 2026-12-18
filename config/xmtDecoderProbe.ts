@@ -30,6 +30,24 @@ import { fileURLToPath } from 'node:url';
 
 const MEDIA_MODULE = /[\\/]@remotion[\\/]media[\\/]dist[\\/]esm[\\/]index\.mjs$/;
 
+const RETRY_DELAY_ANCHOR = [
+  'var getRetryDelay = () => {',
+  '  return null;',
+  '};',
+].join('\n');
+const RETRY_DELAY_PATCHED = [
+  'var getRetryDelay = (previousAttempts, error) => {',
+  '  if (typeof window === "undefined" || !window.__XMT_EXPORTING__) return null;',
+  '  if (window.__XMT_EXPORT_SIGNAL__?.aborted || error?.name === "AbortError") return null;',
+  '  if (previousAttempts > 4) return null;',
+  '  const msg = String(error?.message ?? error ?? "");',
+  '  if (/Load failed|Failed to fetch|NetworkError|network error|connection was lost|fetch/i.test(msg)) {',
+  '    return Math.min(0.25 * (2 ** (previousAttempts - 1)), 2);',
+  '  }',
+  '  return null;',
+  '};',
+].join('\n');
+
 const VIDEO_SINK_ANCHOR = '      const sampleSink = new VideoSampleSink(videoTrack);\n';
 const VIDEO_SINK_PATCHED = '      const sampleSink = new VideoSampleSink(videoTrack, await xmtSelectDecoderOptions(src, input, videoTrack));\n';
 
@@ -65,8 +83,14 @@ async function xmtSelectDecoderOptions(src, input, videoTrack) {
       // Each probe owns its input. A deadline must dispose native decoders and
       // pending reads before another candidate starts; it must not dispose the
       // render input shared by makeSinks.
+      const probeRetryDelay = (attempts, err) => probeSignal?.aborted ? null : getRetryDelay(attempts, err);
       const probeInput = new Input2({ formats: ALL_FORMATS2,
-        source: new UrlSource2(src, { requestInit: { signal: probeSignal } }) });
+        source: new UrlSource2(src, {
+          getRetryDelay: probeRetryDelay,
+          parallelism: 1,
+          maxCacheSize: 8 * 1024 * 1024,
+          requestInit: { signal: probeSignal },
+        }) });
       const abort = () => probeInput.dispose();
       probeSignal?.addEventListener('abort', abort, { once: true });
       try {
@@ -92,6 +116,8 @@ async function xmtSelectDecoderOptions(src, input, videoTrack) {
   });
 }
 async function xmtOpenExportSource(src, signal, timeInSeconds) {
+  const hadRoute = typeof window !== "undefined"
+    && Boolean(window.__XMT_EXPORT_ACCELERATION__?.hasDecoderRoute?.(src));
   const sinks = makeSinks(src, void 0, void 0, { signal });
   try {
     const resolved = await sinks.promise;
@@ -102,6 +128,7 @@ async function xmtOpenExportSource(src, signal, timeInSeconds) {
     // frames. Reuse the selected sink and close the sample even on cancellation.
     if (Number.isFinite(timeInSeconds) && timeInSeconds >= 0) {
       await verifyExportVideoSeek(video.sampleSink, timeInSeconds, signal);
+      if (hadRoute) return;
     }
     const audio = await resolved.getAudio(null);
     if (typeof audio === "string") {
@@ -201,6 +228,15 @@ function replaceExactlyOnce(code: string, anchor: string, replacement: string, w
   return code.replace(anchor, replacement);
 }
 
+export function adaptDecoderProbe(code: string): string {
+  let patched = replaceExactlyOnce(code, RETRY_DELAY_ANCHOR, RETRY_DELAY_PATCHED, 'UrlSource 重试策略');
+  patched = replaceExactlyOnce(patched, VIDEO_SINK_ANCHOR, VIDEO_SINK_PATCHED, 'VideoSampleSink 构造');
+  patched = replaceExactlyOnce(patched, AUDIO_SINK_ANCHOR, AUDIO_SINK_PATCHED, 'AudioSampleSink 返回');
+  patched = replaceExactlyOnce(patched, GET_SINK_ANCHOR, GET_SINK_HEAD + OPEN_SOURCE_BLOCK + '// src/get-sink.ts\n', 'makeSinks 收尾');
+  const helper = fileURLToPath(new URL('../src/export/browserDecoderProbe.ts', import.meta.url));
+  return `import { verifyExportVideoSeek } from ${JSON.stringify(helper)};\n${patched}`;
+}
+
 export function xmtDecoderProbe(): Plugin {
   let applied = false;
   return {
@@ -209,11 +245,7 @@ export function xmtDecoderProbe(): Plugin {
     apply: 'build',
     transform(code, id) {
       if (!MEDIA_MODULE.test(id)) return null;
-      let patched = replaceExactlyOnce(code, VIDEO_SINK_ANCHOR, VIDEO_SINK_PATCHED, 'VideoSampleSink 构造');
-      patched = replaceExactlyOnce(patched, AUDIO_SINK_ANCHOR, AUDIO_SINK_PATCHED, 'AudioSampleSink 返回');
-      patched = replaceExactlyOnce(patched, GET_SINK_ANCHOR, GET_SINK_HEAD + OPEN_SOURCE_BLOCK + '// src/get-sink.ts\n', 'makeSinks 收尾');
-      const helper = fileURLToPath(new URL('../src/export/browserDecoderProbe.ts', import.meta.url));
-      patched = `import { verifyExportVideoSeek } from ${JSON.stringify(helper)};\n${patched}`;
+      const patched = adaptDecoderProbe(code);
       applied = true;
       return { code: patched, map: null };
     },
