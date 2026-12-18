@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { previewTransformPivot, rotatePreviewTransform, uniformScaleAxesPreviewTransform } from '../components/preview/previewTransform';
 import {
   flexCropClipPath,
   flexCropEdgeMax,
@@ -66,5 +67,20 @@ const maxLeft = flexCropEdgeMax({ right: 0.4 }, 'left');
 assert.ok(Math.abs(maxLeft - (1 - 0.4 - PREVIEW_CROP_MIN_SPAN)) < 1e-9);
 const clampedLeft = flexCropInsetPatch({ right: 0.8 }, 'left', 0.9).crop?.left;
 assert.ok(clampedLeft !== undefined && Math.abs(clampedLeft - flexCropEdgeMax({ right: 0.8 }, 'left')) < 1e-6);
+
+// Translated clips (cropped or uncropped) must scale & rotate around their translated transform origin, not canvas center.
+{
+  const pivot = previewTransformPivot({ width: 1920, height: 1080 }, { x: 25, y: -20 });
+  assert.deepEqual(pivot, { x: 1440, y: 324 });
+  const grown = uniformScaleAxesPreviewTransform(
+    { scaleX: 1, scaleY: 1 },
+    pivot,
+    { x: pivot.x + 100, y: pivot.y },
+    { x: pivot.x + 200, y: pivot.y },
+  );
+  assert.equal(grown.scale, 2);
+  const rotated = rotatePreviewTransform(0, pivot, { x: pivot.x, y: pivot.y - 100 }, { x: pivot.x + 100, y: pivot.y });
+  assert.equal(rotated, 90);
+}
 
 console.log('flexCrop.verify: ok');

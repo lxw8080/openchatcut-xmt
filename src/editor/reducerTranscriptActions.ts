@@ -25,16 +25,29 @@ function withEditedDuration(
   const oldEnd = target.startFrame + target.durationInFrames;
   const newEnd = target.startFrame + durationInFrames;
   const delta = newEnd - oldEnd;
-  const pushed = delta > 0
-    ? new Set(s.items
-      .filter((it) => it.id !== id && it.track === target.track && it.startFrame >= oldEnd && it.startFrame < newEnd)
-      .map((it) => it.id))
-    : null;
+  const pushed = new Set<string>();
+  if (delta > 0) {
+    // Walk same-track followers in order so pushing one clip cascades through any
+    // contiguous chain behind it without triggering an overlap rejection, while
+    // leaving clips past an absorbing user gap untouched.
+    let frontier = newEnd;
+    const followers = s.items
+      .filter((it) => it.id !== id && it.track === target.track && it.startFrame >= oldEnd)
+      .sort((a, b) => a.startFrame - b.startFrame);
+    for (const follower of followers) {
+      if (follower.startFrame < frontier) {
+        pushed.add(follower.id);
+        frontier = Math.max(frontier, follower.startFrame + delta + follower.durationInFrames);
+      } else {
+        break;
+      }
+    }
+  }
   return {
     ...s,
     items: s.items.map((it) => {
       if (it.id === id) return { ...it, ...patch, durationInFrames };
-      return pushed?.has(it.id) ? { ...it, startFrame: it.startFrame + delta } : it;
+      return pushed.has(it.id) ? { ...it, startFrame: it.startFrame + delta } : it;
     }),
   };
 }

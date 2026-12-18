@@ -23,17 +23,28 @@ export interface VideoDecodeEnvironment {
 }
 
 /**
- * Only the headless server render honours the server's choice. The Player and
- * the in-browser export (@remotion/web-renderer, which cannot run
- * <OffthreadVideo> at all) always decode with @remotion/media.
+ * XMT's headless server renderer can flag individual problematic clips with
+ * `?xmtDecoder=offthread` so only that source bypasses WebCodecs.
+ */
+export function hasForcedOffthreadDecoder(src?: string): boolean {
+  return typeof src === 'string' && /(?:[?&])xmtDecoder=offthread(?:[&#]|$)/.test(src);
+}
+
+/**
+ * Only the headless server render honours the server's choice (or XMT's
+ * per-clip `?xmtDecoder=offthread` override). The Player and the in-browser
+ * export (@remotion/web-renderer, which cannot run <OffthreadVideo> at all)
+ * always decode with @remotion/media.
  */
 export function runtimeVideoDecoder(
   requested: ServerVideoDecoder,
   environment: VideoDecodeEnvironment,
   browserRenderer = false,
+  src?: string,
 ): ServerVideoDecoder {
   if (browserRenderer || environment.isClientSideRendering || environment.isPlayer
     || !environment.isRendering) return 'webcodecs';
+  if (hasForcedOffthreadDecoder(src)) return 'offthread';
   return requested;
 }
 
@@ -42,10 +53,10 @@ export function runtimeVideoDecoder(
  * fills, shared runs and GL effect inputs — asks here, so a render never mixes
  * decoders between an effect clip and its non-effect neighbours.
  */
-export function useRuntimeVideoDecoder(browserRenderer = false): ServerVideoDecoder {
+export function useRuntimeVideoDecoder(browserRenderer = false, src?: string): ServerVideoDecoder {
   const requested = useContext(ServerVideoDecoderContext);
   const environment = useRemotionEnvironment();
-  return runtimeVideoDecoder(requested, environment, browserRenderer);
+  return runtimeVideoDecoder(requested, environment, browserRenderer, src);
 }
 
 /**

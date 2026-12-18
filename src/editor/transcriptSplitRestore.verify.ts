@@ -117,5 +117,19 @@ const renderedSpans = (it: TimelineItem): string =>
   assert.equal(byId(out, 'a').durationInFrames, 267);
   assert.equal(byId(out, 'b').startFrame, 297);
 }
+// Contiguous chain of followers must cascade-push so overlap guard does not reject the word restore.
+{
+  const a = item({ durationInFrames: 270, deletedWordIdx: [0], transcript: words(10) });
+  const b = { ...item({ id: 'b', startFrame: 270, durationInFrames: 60 }), transcript: undefined, deletedWordIdx: undefined };
+  const c = { ...item({ id: 'c', startFrame: 330, durationInFrames: 60 }), transcript: undefined, deletedWordIdx: undefined };
+  const d = { ...item({ id: 'd', startFrame: 500, durationInFrames: 60 }), transcript: undefined, deletedWordIdx: undefined };
+  const s = stateOf([a, b, c, d]);
+  const out = reduce(s, { type: 'toggleWord', id: 'a', idx: 0 });
+  assert.notEqual(out, s);
+  assert.equal(byId(out, 'a').durationInFrames, 297);
+  assert.equal(byId(out, 'b').startFrame, 297);
+  assert.equal(byId(out, 'c').startFrame, 357);
+  assert.equal(byId(out, 'd').startFrame, 500);
+}
 
 console.log('transcriptSplitRestore.verify: OK');

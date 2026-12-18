@@ -151,7 +151,8 @@ function MediaSource({ item, trim, fit, elRef, decoder, onVideoFrame }: {
   // Muted: the original clip sequences own audio; this element only feeds GL textures.
   if (decoder === 'offthread') {
     return <OffthreadVideo src={item.src!} trimBefore={offthreadTrimBefore(trim, fps)} playbackRate={item.playbackRate ?? 1} muted
-      transparent={offthreadVideoTransparent(item.src!)} onVideoFrame={onVideoFrame} style={style} />;
+      transparent={offthreadVideoTransparent(item.src!)} onVideoFrame={onVideoFrame} style={style}
+      delayRenderRetries={2} delayRenderTimeoutInMilliseconds={120_000} />;
   }
   if (decoder === 'webcodecs') {
     return <MediaVideo src={item.src!} trimBefore={trim} playbackRate={item.playbackRate ?? 1} muted headless onVideoFrame={onVideoFrame} />;
@@ -163,8 +164,10 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const rendering = getRemotionEnvironment().isRendering;
-  const runtimeDecoder = useRuntimeVideoDecoder();
-  const inputDecoder = rendering ? runtimeDecoder : null;
+  const outgoingRuntimeDecoder = useRuntimeVideoDecoder(false, outgoing.src);
+  const incomingRuntimeDecoder = useRuntimeVideoDecoder(false, incoming.src);
+  const outgoingDecoder = rendering ? outgoingRuntimeDecoder : null;
+  const incomingDecoder = rendering ? incomingRuntimeDecoder : null;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const runtimeRef = useRef<GlRuntime | null>(null);
   const outRef = useRef<MediaEl | null>(null);
@@ -380,10 +383,10 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
     <AbsoluteFill>
       <AbsoluteFill aria-hidden style={{ opacity: 0, pointerEvents: 'none' }}>
         <AbsoluteFill>
-          <MediaSource item={outgoing} trim={trimOut} fit={fit} elRef={outRef} decoder={inputDecoder} onVideoFrame={captureOutgoing} />
+          <MediaSource item={outgoing} trim={trimOut} fit={fit} elRef={outRef} decoder={outgoingDecoder} onVideoFrame={captureOutgoing} />
         </AbsoluteFill>
         <AbsoluteFill>
-          <MediaSource item={incoming} trim={trimIn} fit={fit} elRef={inRef} decoder={inputDecoder} onVideoFrame={captureIncoming} />
+          <MediaSource item={incoming} trim={trimIn} fit={fit} elRef={inRef} decoder={incomingDecoder} onVideoFrame={captureIncoming} />
         </AbsoluteFill>
       </AbsoluteFill>
       <canvas

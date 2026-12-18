@@ -68,7 +68,7 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
   const frame = useCurrentFrame() + frameOffset;
   const { fps } = useVideoConfig();
   const isRendering = getRemotionEnvironment().isRendering;
-  const videoDecoder = useRuntimeVideoDecoder();
+  const videoDecoder = useRuntimeVideoDecoder(false, item.src);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sourceLayerRef = useRef<HTMLDivElement | null>(null);
   const runtimeRef = useRef<GlRuntime | null>(null);
@@ -231,6 +231,7 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
           : videoDecoder === 'offthread'
             ? <OffthreadVideo src={item.src!} trimBefore={offthreadTrimBefore(trimBefore, fps)} playbackRate={item.playbackRate ?? 1} muted
                 transparent={offthreadVideoTransparent(item.src!)} onVideoFrame={onOffthreadVideoFrame}
+                delayRenderRetries={2} delayRenderTimeoutInMilliseconds={120_000}
                 style={{ width: '100%', height: '100%', objectFit: fit }} />
             : <NonBlockingVideoBuffer>
                 <MediaVideo src={item.src!} trimBefore={trimBefore} playbackRate={item.playbackRate ?? 1} muted

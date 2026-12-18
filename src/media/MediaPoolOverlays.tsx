@@ -245,6 +245,10 @@ export function MissingMediaBanner({ count, onOpen, onRemoveAll }: MissingMediaB
  */
 export function MusicModelsNotice({ cards }: { cards: ReadonlyMap<string, MusicAnalysisCardState> }) {
   const t = useT();
+  // XMT web host has no local AI model-pack backend or "Settings → Local AI" screen.
+  if (typeof window !== 'undefined' && Boolean((window as { __XMT_EDITOR__?: unknown }).__XMT_EDITOR__)) {
+    return null;
+  }
   let unavailable = false;
   for (const state of cards.values()) {
     if (state.state === 'unavailable') { unavailable = true; break; }

@@ -254,15 +254,18 @@ async function executeBrowserRender(
   }
   const width = Math.max(1, Math.round(state.width * config.scale));
   const height = Math.max(1, Math.round(state.height * config.scale));
-  options.onStatus?.({ type: 'stage', stage: 'encoder-check' });
-  const preflight = await (runtime?.selectEncoder?.({
-    codec, width, height, bitrate: config.videoBitrate, fps: state.fps, signal,
-  }) ?? Promise.resolve({ hardwareAcceleration: 'prefer-hardware' as const, reason: '未加载编码预检运行时' }));
-  // Hardware H.264 encoders cap each dimension at 4096px; fall back to software up front when exceeded.
+  // Hardware H.264 encoders cap each dimension at 4096px; fall back to software up front
+  // before running a GPU smoke test that would fail or time out above the hardware limit.
   const oversizeForHardware = codec === 'h264'
     && (width > H264_HARDWARE_MAX_DIMENSION || height > H264_HARDWARE_MAX_DIMENSION);
-  const initialPreference = oversizeForHardware ? 'prefer-software' as const : preflight.hardwareAcceleration;
-  const initialReason = oversizeForHardware ? '导出尺寸超过 4096px 硬件 H.264 上限，改走软件编码' : (preflight.reason ?? '');
+  options.onStatus?.({ type: 'stage', stage: 'encoder-check' });
+  const preflight = oversizeForHardware
+    ? { hardwareAcceleration: 'prefer-software' as const, reason: '导出尺寸超过 4096px 硬件 H.264 上限，改走软件编码' }
+    : await (runtime?.selectEncoder?.({
+        codec, width, height, bitrate: config.videoBitrate, fps: state.fps, signal,
+      }) ?? Promise.resolve({ hardwareAcceleration: 'prefer-hardware' as const, reason: '未加载编码预检运行时' }));
+  const initialPreference = preflight.hardwareAcceleration;
+  const initialReason = preflight.reason ?? '';
   options.onStatus?.({ type: 'encoder', preference: initialPreference, reason: initialReason });
   let projectPrepared = false;
   let attemptNumber = 0;

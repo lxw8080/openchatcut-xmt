@@ -177,6 +177,16 @@ const applyTransform = (
   };
 };
 
+export function previewTransformPivot(
+  state: Pick<TimelineState, 'width' | 'height'>,
+  transform: Pick<EffectivePreviewTransform, 'x' | 'y'>,
+): PreviewPoint {
+  return {
+    x: state.width / 2 + transform.x / 100 * state.width,
+    y: state.height / 2 + transform.y / 100 * state.height,
+  };
+}
+
 export function previewCandidateGeometry(state: TimelineState, candidate: PreviewCandidate): PreviewCandidateGeometry {
   const baseRect = previewBaseRect(state, candidate.item);
   const rawCorners = [

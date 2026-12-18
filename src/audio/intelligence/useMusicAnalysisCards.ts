@@ -34,9 +34,10 @@ function readJobStatuses(assets: readonly MediaAsset[]): Map<string, MusicAnalys
 }
 
 function useInstalledMusicPacks(enabled: boolean): boolean | null {
-  const [installed, setInstalled] = useState<boolean | null>(null);
+  const isXmtHost = typeof window !== 'undefined' && Boolean((window as { __XMT_EDITOR__?: unknown }).__XMT_EDITOR__);
+  const [installed, setInstalled] = useState<boolean | null>(() => (isXmtHost ? false : null));
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || isXmtHost) return;
     let live = true;
     const check = () => {
       void areModelPacksInstalled(MUSIC_PACK_IDS).then(
@@ -52,7 +53,7 @@ function useInstalledMusicPacks(enabled: boolean): boolean | null {
       window.removeEventListener('focus', check);
       window.removeEventListener(MUSIC_PACK_REFRESH_EVENT, check);
     };
-  }, [enabled]);
+  }, [enabled, isXmtHost]);
   return installed;
 }
 
