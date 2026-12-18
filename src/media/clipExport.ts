@@ -72,7 +72,7 @@ export async function exportClipMov(
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** Convert to video → opaque h264 mp4 saved under uploads; returns its path (alpha is

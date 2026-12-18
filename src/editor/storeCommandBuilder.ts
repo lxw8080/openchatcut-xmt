@@ -39,26 +39,47 @@ const uid = (p: string) => `${p}_${crypto.randomUUID()}`;
 // (real dispatch → history) and by the proposal draft engine (draft dispatch
 // that records + applies to a scratch ProjectDoc without touching the real one).
 export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDoc): EditorCommands {
+  let pendingTrackCreates: AtomicAction[] = [];
+  const takePendingTrackCreates = (): AtomicAction[] => {
+    const pending = pendingTrackCreates;
+    pendingTrackCreates = [];
+    return pending;
+  };
+  const dispatchWithTracks = (action: AtomicAction, label: string): void => {
+    const pending = takePendingTrackCreates();
+    dispatch(pending.length ? { type: 'batch', label, actions: [...pending, action] } : action);
+  };
   const pickTrack = (ref: TrackId | undefined, kind: TrackKind): TrackId => {
     const state = activeTimeline(getDoc());
     const existing = resolveTrackId(state, ref, kind) ?? defaultTrackId(state, kind);
     if (existing) return existing;
     const id = uid('track');
-    dispatch({ type: 'track.create', track: { id, kind } });
+    pendingTrackCreates.push({ type: 'track.create', track: { id, kind } });
     return id;
   };
   const placeItem = (
     item: Omit<TimelineItem, 'startFrame'>,
     at: { startFrame?: number; ripple?: boolean; overwrite?: boolean } | undefined,
   ) => {
+    const trackCreates = takePendingTrackCreates();
     if (!at?.overwrite) {
-      dispatch({ type: 'add', item, startFrame: at?.startFrame, ripple: at?.ripple });
+      const add: AtomicAction = { type: 'add', item, startFrame: at?.startFrame, ripple: at?.ripple };
+      const actions = [...trackCreates, add];
+      dispatch(actions.length > 1 ? { type: 'batch', label: 'Add media', actions } : add);
       return;
     }
     const doc = getDoc();
-    const state = { ...activeTimeline(doc), assets: doc.assets };
+    let state = { ...activeTimeline(doc), assets: doc.assets };
+    for (const create of trackCreates) {
+      if (create.type !== 'track.create' || state.tracks?.[create.track.id]) continue;
+      state = {
+        ...state,
+        tracks: { ...state.tracks, [create.track.id]: create.track },
+        trackOrder: [...(state.trackOrder ?? []), create.track.id],
+      };
+    }
     const plan = planOverwrite(state, item, at.startFrame ?? 0, () => uid('item'));
-    if (plan) dispatch({ type: 'batch', label: 'Overwrite clip', actions: plan.actions });
+    if (plan) dispatch({ type: 'batch', label: 'Overwrite clip', actions: [...trackCreates, ...plan.actions] });
   };
   const commitRelink = (
     action: Extract<AtomicAction, { type: 'pool.relinkAsset' | 'relinkTimelineItem' }>,
@@ -140,7 +161,7 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
       relinkTimelineItem: (id, next) => commitRelink({ type: 'relinkTimelineItem', id, ...next }),
       addSolidItem: (at) => {
         const id = uid('item');
-        dispatch({
+        dispatchWithTracks({
           type: 'add',
           startFrame: at?.startFrame,
           ripple: at?.ripple,
@@ -154,7 +175,7 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
             height: 1080,
             props: { color: at?.color ?? '#1a1a1a' },
           },
-        });
+        }, 'Add solid');
         return id;
       },
       setDesignStyle: (style) => dispatch({ type: 'design.set', style }),
@@ -191,7 +212,7 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
       addTextClip: (at) => {
         const id = uid('item');
         const align = at?.align === 'left' || at?.align === 'right' ? at.align : 'center';
-        dispatch({
+        dispatchWithTracks({
           type: 'add',
           startFrame: at?.startFrame,
           ripple: at?.ripple,
@@ -211,7 +232,7 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
               align,
             },
           },
-        });
+        }, 'Add title');
         return id;
       },
       addAsset: (asset: MediaAsset) => dispatch({ type: 'addAsset', asset }),
@@ -278,7 +299,7 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
         );
         const playbackRate = Math.max(0.1, Math.min(8, at?.playbackRate ?? 1));
         const id = uid('item');
-        dispatch({
+        dispatchWithTracks({
           type: 'add',
           startFrame: at?.startFrame,
           ripple: at?.ripple,
@@ -294,14 +315,14 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
             srcInFrame: sourceStartFrame,
             playbackRate,
           },
-        });
+        }, 'Add sequence');
         return { ok: true, itemId: id };
       },
       updateItemProps: (id, patch) => dispatch({ type: 'updateProps', id, patch }),
       moveItem: (id, to) => {
         const item = activeTimeline(getDoc()).items.find((candidate) => candidate.id === id);
         const track = to.track && item ? pickTrack(to.track, item.kind === 'audio' ? 'audio' : 'video') : to.track;
-        dispatch({ type: 'move', id, ...to, track });
+        dispatchWithTracks({ type: 'move', id, ...to, track }, 'Move clip');
       },
       setItemTiming: (id, timing) => dispatch({ type: 'retime', id, ...timing }),
       slipItem: (id, deltaInFrames) => {

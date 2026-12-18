@@ -64,7 +64,7 @@ export async function deleteUploadFile(name: string): Promise<boolean> {
   const res = await fetch(`/upload?name=${encodeURIComponent(name)}`, {
     method: 'DELETE',
   });
-  await deleteMediaBlob(MEDIA_PREFIX + name).catch(() => {});
+  if (res.ok) await deleteMediaBlob(MEDIA_PREFIX + name).catch(() => {});
   return res.ok;
 }
 

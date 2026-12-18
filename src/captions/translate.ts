@@ -12,7 +12,36 @@ import {
   resolveCaptionWordRefs,
   resolveCaptionWords,
 } from './resolve';
-import { CAPTION_STYLE_BY_ID } from './styles';
+import { captionStyleFor } from './styles';
+
+export function captionTimingFingerprint(
+  captions: CaptionsData,
+  items: TimelineItem[],
+  fps: number,
+): string {
+  const words = resolveCaptionWords(captions, items, fps);
+  if (!words.length) return 'empty';
+  let hash = 0;
+  for (const word of words) {
+    hash = (Math.imul(hash, 31) + Math.round(word.start)) | 0;
+    hash = (Math.imul(hash, 31) + Math.round(word.end)) | 0;
+  }
+  return `${words.length}:${Math.round(words[0]!.start)}:${Math.round(words[words.length - 1]!.end)}:${(hash >>> 0).toString(36)}`;
+}
+
+export function isTranslationStale(
+  captions: CaptionsData,
+  items: TimelineItem[],
+  fps: number,
+): boolean {
+  if (!captions.translation?.length || !captions.translationFingerprint) return false;
+  return captions.translationFingerprint !== captionTimingFingerprint(captions, items, fps);
+}
+
+export interface BuiltTranslation {
+  readonly cues: TranslatedCue[];
+  readonly fingerprint: string;
+}
 
 // Translate the current caption phrases into `lang`, keeping each translation
 // timed to its source phrase. Data model: a transcript translation VARIANT that
@@ -26,7 +55,7 @@ export async function buildTranslation(
   items: TimelineItem[],
   fps: number,
   lang: string,
-): Promise<TranslatedCue[]> {
+): Promise<BuiltTranslation> {
   const words = resolveCaptionWords(captions, items, fps);
   const refs = resolveCaptionWordRefs(captions, items, fps);
   const applied = applyWordOverrides(
@@ -38,21 +67,25 @@ export async function buildTranslation(
   const pages = paginate(
     applied.words,
     captions.pacing,
-    CAPTION_STYLE_BY_ID[captions.template].wordsPerPage,
+    captionStyleFor(captions.template).wordsPerPage,
     applied.breakBefore,
     CAPTION_MAX_CHARS_PER_LINE,
     CAPTION_MAX_VISUAL_LINES,
   );
   const phrases = pages.map((p) => joinCaptionWords(p.words).trim()).filter(Boolean);
-  if (!phrases.length) return [];
+  const fingerprint = captionTimingFingerprint(captions, items, fps);
+  if (!phrases.length) return { cues: [], fingerprint };
   const translated = await translateLines(phrases, lang);
   // Keep 1:1 with pages (including blank after filter) — index by page order.
   let ti = 0;
-  return pages.map((p) => {
-    const source = joinCaptionWords(p.words).trim();
-    const text = source ? (translated[ti++] ?? '') : '';
-    return { start: p.start, end: p.end, text };
-  });
+  return {
+    cues: pages.map((p) => {
+      const source = joinCaptionWords(p.words).trim();
+      const text = source ? (translated[ti++] ?? '') : '';
+      return { start: p.start, end: p.end, text };
+    }),
+    fingerprint,
+  };
 }
 
 // Translate an ordered list of lines (phrases OR source words); returns the same

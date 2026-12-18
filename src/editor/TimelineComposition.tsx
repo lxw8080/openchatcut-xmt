@@ -24,6 +24,7 @@ import { updateReadyGlWindows } from './glTransitionVisibilityState';
 import { AudioClip, BackgroundFillLayer, ContinuousVideoAudio, MediaFill, SharedVideoVisualGroup, VisualClipSurface } from './TimelineMediaLayer';
 import { firstGlEffect } from '../gl/clipEffects';
 import { continuousVideoAudioGroups, shareableVisualItem } from './transitionAudio';
+import { timelineItemAssetId } from './mediaAssetUsage';
 import { ItemLayer, SolidLayer, TextLayer, WatermarkLayer } from './TimelineGraphicLayers';
 
 const GRID = 'repeating-conic-gradient(#242424 0% 25%, #1c1c1c 0% 50%) 50% / 40px 40px';
@@ -405,18 +406,24 @@ function TimelineContent({ state, project, transparent, browserRenderer = false,
       ))}
         </Fragment>
       ))}
-      {audio.map((item) => (
-        <AudioClip
-          key={item.id}
-          item={item}
-          fps={state.fps}
-          muted={isMuted(item.track)}
-          gainAt={(frame) => duckGain(item.track, frame)}
-          transitions={state.transitions}
-          premountFor={premountFrames}
-          browserRenderer={browserRenderer}
-        />
-      ))}
+      {audio.map((item) => {
+        const pool = project?.assets ?? state.assets ?? [];
+        const assetId = timelineItemAssetId(item, pool);
+        const asset = assetId ? pool.find((candidate) => candidate.id === assetId) : undefined;
+        return (
+          <AudioClip
+            key={item.id}
+            item={item}
+            fps={state.fps}
+            muted={isMuted(item.track)}
+            gainAt={(frame) => duckGain(item.track, frame)}
+            transitions={state.transitions}
+            premountFor={premountFrames}
+            browserRenderer={browserRenderer}
+            sourceDurationInFrames={asset?.durationInFrames}
+          />
+        );
+      })}
       {videoAudioGroups.map((group) => (
         <ContinuousVideoAudio
           key={`audio:${group[0]!.id}`}

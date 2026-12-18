@@ -59,13 +59,20 @@ export function configureSharedKvBackend(backend: SharedKvBackend | undefined): 
   projectMigrationPending = false;
   readyPromise = undefined;
 }
+let dbPromise: Promise<IDBDatabase> | undefined;
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  dbPromise ??= new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => { db.close(); dbPromise = undefined; };
+      db.onclose = () => { dbPromise = undefined; };
+      resolve(db);
+    };
+    request.onerror = () => { dbPromise = undefined; reject(request.error); };
   });
+  return dbPromise;
 }
 async function localGet<T>(key: string): Promise<T | undefined> {
   if (injectedBackend) return injectedBackend.get<T>(key);

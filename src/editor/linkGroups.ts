@@ -115,6 +115,9 @@ export function moveItemWithGroups(
     gapResolve: crossTrack ? 'nearest' : 'directional',
   });
   if (delta === null) return state;
+  // Fully clamped away with no track change = no-op: return original state so
+  // the rejected nudge does not pollute undo history.
+  if (delta === 0 && (!destinationTrack || destinationTrack === target.track)) return state;
   const replacements = new Map(moving.map((item) => [
     item.id,
     { ...item, startFrame: item.startFrame + delta },

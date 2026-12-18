@@ -79,6 +79,15 @@ export const CAPTION_STYLES: CaptionStyle[] = [
 
 export const CAPTION_STYLE_BY_ID = Object.fromEntries(CAPTION_STYLES.map((style) => [style.id, style])) as Record<CaptionTemplate, CaptionStyle>;
 
+export const FALLBACK_CAPTION_TEMPLATE: CaptionTemplate = 'plain';
+
+/** Preset lookup that always yields a style even for unknown/newer template ids. */
+export function captionStyleFor(template: unknown): CaptionStyle {
+  return (typeof template === 'string'
+    ? CAPTION_STYLE_BY_ID[template as CaptionTemplate]
+    : undefined) ?? CAPTION_STYLE_BY_ID[FALLBACK_CAPTION_TEMPLATE];
+}
+
 // Custom per-caption style patch layered OVER the chosen template preset
 // (edit_captions action=style). Only the visual fields — id/label/hint stay the
 // preset's. Rendered by CaptionsLayer as { ...preset, ...styleOverride }.

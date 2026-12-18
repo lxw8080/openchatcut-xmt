@@ -161,7 +161,9 @@ type RetimePatch = Pick<TimelineItem, 'startFrame' | 'durationInFrames' | 'srcIn
 
 export function retimePatchForItem(s: TimelineState, target: TimelineItem, action: RetimeAction): RetimePatch {
   let srcInFrame = action.srcInFrame === undefined ? target.srcInFrame : Math.max(0, action.srcInFrame);
-  let durationInFrames = Math.max(1, action.durationInFrames ?? target.durationInFrames);
+  let durationInFrames = Math.max(1, action.durationInFrames === undefined
+    ? target.durationInFrames
+    : Math.round(action.durationInFrames));
   if (target.kind === 'audio' && hasOperationalTranscript(target)) {
     const total = editedFrames(
       target.transcript,
@@ -175,7 +177,9 @@ export function retimePatchForItem(s: TimelineState, target: TimelineItem, actio
   const sourceLimit = remainingSourceFrames(target, srcInFrame ?? 0, s.assets);
   if (sourceLimit !== null) durationInFrames = Math.min(durationInFrames, sourceLimit);
   return {
-    startFrame: Math.max(0, action.startFrame ?? target.startFrame),
+    startFrame: Math.max(0, action.startFrame === undefined
+      ? target.startFrame
+      : Math.round(action.startFrame)),
     durationInFrames,
     srcInFrame,
   };

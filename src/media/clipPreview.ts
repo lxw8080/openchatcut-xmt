@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { sourceFramesToTimelineFrames, timelineFramesToSourceFrames } from '../editor/sourceLimit';
+import { withBackgroundSlot } from './backgroundSlot';
 
 // Timeline clip previews: waveform peaks and video thumbnail strips. The server generates and caches
 // /api/waveform and /api/filmstrip (see server/plugins/media-preview.ts); this module only handles
@@ -29,7 +30,20 @@ type Entry = {
   listeners: Set<() => void>;
 };
 
+const MAX_IDLE_PREVIEW_ENTRIES = 40;
 const entries = new Map<string, Entry>();
+
+/** Drop the oldest listener-less entries once the idle set exceeds the cap. */
+function evictIdlePreviews(): void {
+  const idle: string[] = [];
+  for (const [key, entry] of entries) {
+    if (!entry.listeners.size && !entry.promise) idle.push(key);
+  }
+  for (const key of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_PREVIEW_ENTRIES))) {
+    entries.get(key)?.controller?.abort();
+    entries.delete(key);
+  }
+}
 
 /** Only local assets can be previewed (blob:/remote URL server cannot reach) */
 export function isPreviewable(src: string | undefined): src is string {
@@ -59,9 +73,11 @@ async function responseError(response: Response): Promise<string> {
 
 async function fetchWaveform(query: string, signal: AbortSignal): Promise<WaveResult> {
   try {
-    const response = await fetch(`/api/waveform?${query}`, { signal });
-    if (!response.ok) return { data: null, error: await responseError(response) };
-    return { data: await response.json() as WaveResult['data'] };
+    return await withBackgroundSlot(signal, async () => {
+      const response = await fetch(`/api/waveform?${query}`, { signal });
+      if (!response.ok) return { data: null, error: await responseError(response) };
+      return { data: await response.json() as WaveResult['data'] };
+    });
   } catch (error) {
     if (signal.aborted) throw error;
     return { data: null, error: error instanceof Error ? error.message : String(error) };
@@ -71,8 +87,12 @@ async function fetchWaveform(query: string, signal: AbortSignal): Promise<WaveRe
 async function fetchFilmstrip(query: string, signal: AbortSignal): Promise<StripResult> {
   try {
     const url = `/api/filmstrip?${query}`;
-    const response = await fetch(url, { signal });
-    return response.ok ? { url } : { url: null, error: await responseError(response) };
+    return await withBackgroundSlot(signal, async () => {
+      const response = await fetch(url, { signal });
+      if (!response.ok) return { url: null, error: await responseError(response) };
+      await response.arrayBuffer();
+      return { url };
+    });
   } catch (error) {
     if (signal.aborted) throw error;
     return { url: null, error: error instanceof Error ? error.message : String(error) };
@@ -149,7 +169,9 @@ export function useClipPreview(
       if (!e.listeners.size && e.promise) {
         e.controller?.abort();
         if (entries.get(key) === e) entries.delete(key);
+        return;
       }
+      if (!e.listeners.size) evictIdlePreviews();
     };
   }, [key, sourceRevision, src, wantStrip]);
 

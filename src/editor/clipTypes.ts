@@ -143,6 +143,11 @@ export interface TimelineItem extends TranscriptCarrier {
   templateId?: string;
   code?: string;
   props?: Record<string, unknown>;
+  /**
+   * Set on the pieces of a motion graphic that was split: the length of the whole design, which
+   * every piece plays a window of (starting at srcInFrame). Absent on unsplit clips.
+   */
+  designDurationInFrames?: number;
   /** natural box size the template designs against */
   width?: number;
   height?: number;

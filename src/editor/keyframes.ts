@@ -102,6 +102,17 @@ export function volumeAtFrame(
   return clampItemVolume(sampleKeyframes(kfs, localFrame));
 }
 
+/**
+ * Loudest volume the clip ever reaches: the level the volume slider shows and
+ * sets (setVolume scales the curve so this point lands on the new value).
+ * Preserves XMT's 800% ceiling via clampItemVolume.
+ */
+export function clipPeakVolume(item: { volume?: number; keyframes?: ItemKeyframes }): number {
+  const kfs = item.keyframes?.volume;
+  if (!kfs?.length) return clampItemVolume(item.volume ?? 1);
+  return kfs.reduce((peak, kf) => Math.max(peak, clampItemVolume(kf.value)), 0);
+}
+
 /** replace-or-insert a keyframe (same frame overwrites); returns a sorted copy. */
 export function upsertKeyframe(kfs: readonly Keyframe[] | undefined, frame: number, value: number, easing?: KeyframeEasing): Keyframe[] {
   const rest = (kfs ?? []).filter((k) => k.frame !== frame);

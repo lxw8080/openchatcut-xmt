@@ -73,6 +73,8 @@ export interface CaptionsData {
   translationLang?: string;
   /** translated phrase cues (timeline ms), aligned to the source phrases */
   translation?: TranslatedCue[];
+  /** Timing fingerprint of the caption words the translation was built from. */
+  translationFingerprint?: string;
   /** display a transcript VARIANT (translation / corrected pass) as the caption
    * text instead of the source words. Keys `sourceItemId`'s `variants` by id; the
    * variant only swaps each word's TEXT; timing stays with the source word. Only

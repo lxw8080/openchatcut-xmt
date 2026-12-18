@@ -7,6 +7,7 @@ import {
 } from '@remotion/media';
 import { AbsoluteFill, Audio as ServerAudio, Img, Sequence, useCurrentFrame } from 'remotion';
 import { ClipFx } from '../gl/ClipFx';
+import { NonBlockingVideoBuffer } from '../media/NonBlockingVideoBuffer';
 import { firstGlEffect } from '../gl/clipEffects';
 import { selectEffectPreviewAdapter, type SelectedPreviewStatusListener } from '../gl/previewAdapter';
 import { itemEditOpts, itemWindow, keptSegments } from '../transcript/edit';
@@ -19,6 +20,7 @@ import { clipFadeFactor, clipOpacityAt } from './clipFade';
 import { volumeAtFrame } from './keyframes';
 import { isStaticallySilent } from './staticSilence';
 import { sourceFrameAt } from './sourceLimit';
+import { continuousAudioPlayerRuns } from './transitionAudio';
 import type { AspectFit, TimelineItem, TransitionItem } from './types';
 import { isAudioTransition } from './types';
 import { clampVisualBorderRadius, visibleVisualFrameRect } from './visualFrameGeometry';
@@ -36,7 +38,11 @@ function RuntimeAudio({ browserRenderer, ...props }: BrowserAudioProps & { brows
 function RuntimeVideo({ browserRenderer, style, ...props }: RuntimeVideoProps) {
   void browserRenderer;
   const { objectFit, ...browserStyle } = style ?? {};
-  return <BrowserVideo {...props} style={browserStyle} objectFit={objectFit as BrowserVideoProps['objectFit']} />;
+  return (
+    <NonBlockingVideoBuffer>
+      <BrowserVideo {...props} style={browserStyle} objectFit={objectFit as BrowserVideoProps['objectFit']} />
+    </NonBlockingVideoBuffer>
+  );
 }
 
 function MixedRuntimeAudio({ item, browserRenderer, volume, ...props }: Omit<BrowserAudioProps, 'src'> & {
@@ -108,7 +114,7 @@ function audioCrossfadeMultiplier(item: TimelineItem, localFrame: number, transi
   return multiplier;
 }
 
-export function AudioClip({ item, fps, muted, gainAt, transitions, premountFor, browserRenderer }: {
+export function AudioClip({ item, fps, muted, gainAt, transitions, premountFor, browserRenderer, sourceDurationInFrames }: {
   item: TimelineItem;
   fps: number;
   muted: boolean;
@@ -116,15 +122,25 @@ export function AudioClip({ item, fps, muted, gainAt, transitions, premountFor, 
   transitions?: TransitionItem[];
   premountFor: number;
   browserRenderer: boolean;
+  /** Length of the underlying media, when the pool knows it. */
+  sourceDurationInFrames?: number;
 }) {
   const volumeAt = (localFrame: number) => (muted ? 0 : volumeAtFrame(item, localFrame));
   if (!item.src || muted || isStaticallySilent(item)) return null;
-  if (hasOperationalTranscript(item)) {
-    const deleted = new Set(item.deletedWordIdx ?? []);
-    return <>{keptSegments(item.transcript, deleted, fps, item.startFrame, {
+  // Drop hallucinated ASR windows past the media length, and ignore an untouched
+  // transcript that would silence more than half of the clip (e.g. non-speech SFX).
+  const segments = hasOperationalTranscript(item)
+    ? keptSegments(item.transcript, new Set(item.deletedWordIdx ?? []), fps, item.startFrame, {
       ...itemEditOpts(item),
       window: itemWindow(item),
-    }).map((segment, index) => (
+    }).filter((segment) => sourceDurationInFrames === undefined
+      || segment.srcStartFrame < sourceDurationInFrames)
+    : [];
+  const keptFrames = segments.reduce((total, segment) => total + segment.durFrames, 0);
+  const editedByUser = (item.deletedWordIdx?.length ?? 0) > 0;
+  const swallowsClip = !editedByUser && keptFrames * 2 < item.durationInFrames;
+  if (segments.length && !swallowsClip) {
+    return <>{segments.map((segment, index) => (
       <Sequence key={`${item.id}_${index}`} from={segment.fromFrame} durationInFrames={segment.durFrames} premountFor={premountFor} name={item.name}>
         <MixedRuntimeAudio item={item} browserRenderer={browserRenderer} trimBefore={segment.srcStartFrame} trimAfter={segment.srcEndFrame}
           volume={(frame) => volumeAt(segment.fromFrame - item.startFrame + frame) * gainAt(segment.fromFrame + frame)
@@ -144,6 +160,24 @@ export function AudioClip({ item, fps, muted, gainAt, transitions, premountFor, 
 }
 
 export function ContinuousVideoAudio({ items, muted, gainAt, premountFor, browserRenderer }: {
+  items: TimelineItem[];
+  muted: boolean;
+  gainAt: (frame: number) => number;
+  premountFor: number;
+  browserRenderer: boolean;
+}) {
+  if (muted) return null;
+  return (
+    <>
+      {continuousAudioPlayerRuns(items).map((run) => (
+        <ContinuousAudioRun key={run[0]!.id} items={run} muted={muted} gainAt={gainAt}
+          premountFor={premountFor} browserRenderer={browserRenderer} />
+      ))}
+    </>
+  );
+}
+
+function ContinuousAudioRun({ items, muted, gainAt, premountFor, browserRenderer }: {
   items: TimelineItem[];
   muted: boolean;
   gainAt: (frame: number) => number;

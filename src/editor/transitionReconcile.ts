@@ -72,5 +72,9 @@ export function reconcileTransitions(
       ? transition
       : { ...transition, durationInFrames });
   }
+  if (reconciled.length === transitions.length
+    && reconciled.every((item, index) => item === transitions[index])) {
+    return transitions as TransitionItem[];
+  }
   return reconciled;
 }

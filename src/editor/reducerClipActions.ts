@@ -135,10 +135,11 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
     case 'move': {
       const target = s.items.find((it) => it.id === a.id);
       if (!target) return s;
+      if (a.startFrame !== undefined && !Number.isFinite(a.startFrame)) return s;
       return moveItemWithGroups(
         s,
         a.id,
-        Math.max(0, a.startFrame ?? target.startFrame),
+        Math.max(0, Math.round(a.startFrame ?? target.startFrame)),
         a.track,
       );
     }
@@ -178,13 +179,15 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
       };
     }
     case 'setVolume':
-      if (lockedItem(s, a.id)) return s;
+      if (lockedItem(s, a.id) || !Number.isFinite(a.volume)) return s;
       return {
         ...s,
-        items: s.items.map((it) => (it.id === a.id ? { ...it, volume: clampItemVolume(a.volume) } : it)),
+        items: s.items.map((it) => (it.id === a.id ? withClipVolume(it, clampItemVolume(a.volume)) : it)),
       };
     case 'setFade':
-      if (lockedItem(s, a.id)) return s;
+      if (lockedItem(s, a.id)
+        || (a.fadeInFrames !== undefined && !Number.isFinite(a.fadeInFrames))
+        || (a.fadeOutFrames !== undefined && !Number.isFinite(a.fadeOutFrames))) return s;
       return {
         ...s,
         items: s.items.map((it) => {
@@ -250,7 +253,7 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
           : it)),
       };
     case 'setSpeed': {
-      if (lockedItem(s, a.id)) return s;
+      if (lockedItem(s, a.id) || !Number.isFinite(a.rate)) return s;
       const target = s.items.find((it) => it.id === a.id);
       if (!target) return s;
       // Word-driven audio is rate-free by design: the kept-segment stream is
@@ -355,4 +358,24 @@ export function applyClipAction(s: TimelineState, a: Action): TimelineState | un
     default:
       return undefined;
   }
+}
+
+// A volume curve overrides item.volume, so a plain set would change nothing you
+// can hear. With a curve, the clip level is its loudest point: scale the whole
+// curve to put that point at `volume` (clamped to XMT's 800% ceiling), keeping
+// its shape, and restore an audible level after muting the curve to zero.
+export function withClipVolume(item: TimelineItem, volume: number): TimelineItem {
+  const kfs = item.keyframes?.volume;
+  if (!kfs?.length) return { ...item, volume };
+  const peak = kfs.reduce((max, kf) => Math.max(max, kf.value), 0);
+  const factor = peak > 0 ? volume / peak : 0;
+  const points = kfs.map((kf) => ({
+    ...kf,
+    value: peak > 0 ? clampItemVolume(kf.value * factor) : volume,
+  }));
+  return {
+    ...item,
+    volume,
+    keyframes: { ...item.keyframes, volume: points },
+  };
 }
