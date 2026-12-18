@@ -1,9 +1,16 @@
 import {
   defaultTrackId,
+  type AspectFit,
   type ClipFilters,
   type TimelineItem,
   type TimelineState,
 } from './types';
+import { clipGeometryAt, clipOpacityAt } from './clipFade';
+import { hasFlexCrop } from './flexCrop';
+import { visibleVisualFrameRect } from './visualFrameGeometry';
+import { zoomAt } from './zoom';
+
+export const BACKGROUND_FILL_DOWNSAMPLE = 4;
 
 const BLUR_EDGE_SPAN = 4;
 
@@ -149,4 +156,88 @@ export function backgroundFillFilter(
   filters?: ClipFilters,
 ): string {
   return `brightness(${(filters?.brightness ?? 1) * appearance.brightness}) contrast(${filters?.contrast ?? 1}) saturate(${(filters?.saturate ?? 1) * appearance.saturate}) blur(${appearance.blurPx + (filters?.blur ?? 0)}px)`;
+}
+
+/** Downsample blur radius proportionally so a 1/N backing canvas upscaled to 100%
+ *  matches the visual Gaussian kernel at 1/N² pixel cost. */
+export function downsampledBackgroundFillAppearance(
+  appearance: BackgroundFillAppearance,
+  factor = BACKGROUND_FILL_DOWNSAMPLE,
+): BackgroundFillAppearance {
+  const safe = Number.isFinite(factor) && factor > 0 ? factor : 1;
+  return {
+    ...appearance,
+    blurPx: Math.round((appearance.blurPx / safe) * 100) / 100,
+  };
+}
+
+export function downsampledBackgroundFillSize(
+  canvasW: number,
+  canvasH: number,
+  factor = BACKGROUND_FILL_DOWNSAMPLE,
+): { width: number; height: number } {
+  const safe = Number.isFinite(factor) && factor > 0 ? factor : 1;
+  return {
+    width: Math.max(2, Math.round(canvasW / safe)),
+    height: Math.max(2, Math.round(canvasH / safe)),
+  };
+}
+
+/** True when the foreground clip opaquely covers the entire canvas at this frame,
+ *  meaning BackgroundFillLayer is 100% occluded and can be skipped without visual change. */
+export function isBackgroundFillOccluded({
+  item,
+  fit,
+  canvasW,
+  canvasH,
+  localFrame,
+  sourceWidth,
+  sourceHeight,
+  opaqueBackdrop = false,
+  hasGlEffect = false,
+}: {
+  item: TimelineItem;
+  fit: AspectFit;
+  canvasW: number;
+  canvasH: number;
+  localFrame: number;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  opaqueBackdrop?: boolean;
+  hasGlEffect?: boolean;
+}): boolean {
+  if (opaqueBackdrop || hasGlEffect || canvasW <= 0 || canvasH <= 0) return false;
+  if (!sourceWidth || !sourceHeight || sourceWidth <= 0 || sourceHeight <= 0) return false;
+  if (item.kind !== 'video' && item.kind !== 'image') return false;
+  if (clipOpacityAt(item, localFrame) < 0.999) return false;
+  const geometry = clipGeometryAt(item, localFrame);
+  if (geometry.borderRadius > 0) return false;
+  if (Math.abs(geometry.rotation % 360) >= 0.01) return false;
+  if (hasFlexCrop(item.transform?.crop)) return false;
+  const foregroundRect = visibleVisualFrameRect(
+    { width: canvasW, height: canvasH },
+    { width: sourceWidth, height: sourceHeight },
+    fit,
+  );
+  const zoom = item.zoom ? zoomAt(item.zoom, localFrame, item.durationInFrames) : null;
+  const zoomScale = zoom ? zoom.magnification : 1;
+  const zoomOriginX = zoom ? zoom.focalX * canvasW : canvasW / 2;
+  const zoomOriginY = zoom ? zoom.focalY * canvasH : canvasH / 2;
+  const zLeft = zoomOriginX + (foregroundRect.x - zoomOriginX) * zoomScale;
+  const zRight = zoomOriginX + (foregroundRect.x + foregroundRect.width - zoomOriginX) * zoomScale;
+  const zTop = zoomOriginY + (foregroundRect.y - zoomOriginY) * zoomScale;
+  const zBottom = zoomOriginY + (foregroundRect.y + foregroundRect.height - zoomOriginY) * zoomScale;
+  const cx = canvasW / 2;
+  const cy = canvasH / 2;
+  const tx = (geometry.x * canvasW) / 100;
+  const ty = (geometry.y * canvasH) / 100;
+  const left = cx + (zLeft - cx) * geometry.scaleX + tx;
+  const right = cx + (zRight - cx) * geometry.scaleX + tx;
+  const top = cy + (zTop - cy) * geometry.scaleY + ty;
+  const bottom = cy + (zBottom - cy) * geometry.scaleY + ty;
+  const minX = Math.min(left, right);
+  const maxX = Math.max(left, right);
+  const minY = Math.min(top, bottom);
+  const maxY = Math.max(top, bottom);
+  return minX <= 0.5 && minY <= 0.5 && maxX >= canvasW - 0.5 && maxY >= canvasH - 0.5;
 }

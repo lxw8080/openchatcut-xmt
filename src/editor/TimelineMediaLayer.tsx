@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import type { CSSProperties, RefObject } from 'react';
 import {
   Audio as BrowserAudio,
   Video as BrowserVideo,
@@ -13,7 +13,13 @@ import { selectEffectPreviewAdapter, type SelectedPreviewStatusListener } from '
 import { itemEditOpts, itemWindow, keptSegments } from '../transcript/edit';
 import { hasOperationalTranscript } from '../transcript/types';
 import { voiceIsolationMix } from '../audio/voiceMix';
-import { backgroundFillAppearanceFor, backgroundFillFilter } from './backgroundFill';
+import {
+  BACKGROUND_FILL_DOWNSAMPLE,
+  backgroundFillAppearanceFor,
+  backgroundFillFilter,
+  downsampledBackgroundFillAppearance,
+  downsampledBackgroundFillSize,
+} from './backgroundFill';
 import { appearanceAt } from './clipFade';
 import { zoomAt } from './zoom';
 import { clipFadeFactor, clipOpacityAt } from './clipFade';
@@ -25,7 +31,7 @@ import type { AspectFit, TimelineItem, TransitionItem } from './types';
 import { isAudioTransition } from './types';
 import { clampVisualBorderRadius, objectFitInsideVisualFrame, visibleVisualFrameRect } from './visualFrameGeometry';
 
-type RuntimeVideoProps = Pick<BrowserVideoProps, 'src' | 'trimBefore' | 'trimAfter' | 'playbackRate' | 'volume' | 'style' | 'muted'> & {
+type RuntimeVideoProps = Pick<BrowserVideoProps, 'src' | 'trimBefore' | 'trimAfter' | 'playbackRate' | 'volume' | 'style' | 'muted' | 'onVideoFrame'> & {
   browserRenderer: boolean;
 };
 
@@ -278,6 +284,70 @@ export function SharedVideoVisualGroup({ group, fit, canvasW, canvasH, premountF
   );
 }
 
+export function drawDownsampledBackgroundFill(
+  canvas: HTMLCanvasElement,
+  source: CanvasImageSource,
+  item: TimelineItem,
+  canvasW: number,
+  canvasH: number,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const sw = 'displayWidth' in source && typeof source.displayWidth === 'number' && source.displayWidth > 0
+    ? source.displayWidth
+    : 'videoWidth' in source && typeof source.videoWidth === 'number' && source.videoWidth > 0
+      ? source.videoWidth
+      : 'naturalWidth' in source && typeof source.naturalWidth === 'number' && source.naturalWidth > 0
+        ? source.naturalWidth
+        : 'width' in source && typeof source.width === 'number'
+          ? source.width
+          : 0;
+  const sh = 'displayHeight' in source && typeof source.displayHeight === 'number' && source.displayHeight > 0
+    ? source.displayHeight
+    : 'videoHeight' in source && typeof source.videoHeight === 'number' && source.videoHeight > 0
+      ? source.videoHeight
+      : 'naturalHeight' in source && typeof source.naturalHeight === 'number' && source.naturalHeight > 0
+        ? source.naturalHeight
+        : 'height' in source && typeof source.height === 'number'
+          ? source.height
+          : 0;
+  if (!sw || !sh) return;
+  const bw = canvas.width;
+  const bh = canvas.height;
+  const appearance = downsampledBackgroundFillAppearance(
+    backgroundFillAppearanceFor(item, canvasW, canvasH),
+    BACKGROUND_FILL_DOWNSAMPLE,
+  );
+  const coverScale = Math.max(bw / sw, bh / sh) * appearance.overscanScale;
+  const dw = sw * coverScale;
+  const dh = sh * coverScale;
+  ctx.save();
+  ctx.clearRect(0, 0, bw, bh);
+  ctx.filter = backgroundFillFilter(appearance, item.filters);
+  ctx.drawImage(source, (bw - dw) / 2, (bh - dh) / 2, dw, dh);
+  ctx.restore();
+}
+
+export function SharedBackgroundFillCanvas({ canvasRef, item, frameOffset, canvasW, canvasH, opaqueBackdrop = false }: {
+  canvasRef: RefObject<HTMLCanvasElement | null>;
+  item: TimelineItem;
+  frameOffset: number;
+  canvasW: number;
+  canvasH: number;
+  opaqueBackdrop?: boolean;
+}) {
+  const frame = useCurrentFrame() + frameOffset;
+  const opacity = opaqueBackdrop ? 1 : clipOpacityAt(item, frame);
+  const { width, height } = downsampledBackgroundFillSize(canvasW, canvasH, BACKGROUND_FILL_DOWNSAMPLE);
+  return (
+    <AbsoluteFill aria-hidden style={{ opacity, background: opaqueBackdrop ? '#000' : undefined,
+      overflow: 'hidden', pointerEvents: 'none' }}>
+      <canvas ref={canvasRef} width={width} height={height}
+        style={{ width: '100%', height: '100%', display: 'block' }} />
+    </AbsoluteFill>
+  );
+}
+
 export function BackgroundFillLayer({ item, frameOffset, canvasW, canvasH, browserRenderer, opaqueBackdrop = false }: {
   item: TimelineItem;
   frameOffset: number;
@@ -287,6 +357,8 @@ export function BackgroundFillLayer({ item, frameOffset, canvasW, canvasH, brows
   opaqueBackdrop?: boolean;
 }) {
   const appearance = backgroundFillAppearanceFor(item, canvasW, canvasH);
+  const downsampled = downsampledBackgroundFillAppearance(appearance, BACKGROUND_FILL_DOWNSAMPLE);
+  const { width: bgW, height: bgH } = downsampledBackgroundFillSize(canvasW, canvasH, BACKGROUND_FILL_DOWNSAMPLE);
   const frame = useCurrentFrame() + frameOffset;
   const opacity = opaqueBackdrop ? 1 : clipOpacityAt(item, frame);
   const trimBefore = sourceFrameAt(item, frameOffset);
@@ -295,21 +367,32 @@ export function BackgroundFillLayer({ item, frameOffset, canvasW, canvasH, brows
     width: '100%',
     height: '100%',
     objectFit: 'cover',
-    transform: `scale(${appearance.overscanScale})`,
-    filter: backgroundFillFilter(appearance, filters),
+    transform: `scale(${downsampled.overscanScale})`,
+    filter: backgroundFillFilter(downsampled, filters),
   };
   const effect = firstGlEffect(item);
   return (
     <AbsoluteFill aria-hidden style={{ opacity, background: opaqueBackdrop ? '#000' : undefined,
       overflow: 'hidden', pointerEvents: 'none' }}>
-      {effect
-        ? <AbsoluteFill style={style}>
-            <ClipFx item={item} fit="cover" width={canvasW} height={canvasH} frameOffset={frameOffset} />
-          </AbsoluteFill>
-        : item.kind === 'image'
-          ? <Img src={item.src!} style={style} />
-          : <RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
-              playbackRate={item.playbackRate ?? 1} volume={0} muted style={style} />}
+      <div style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: bgW,
+        height: bgH,
+        overflow: 'hidden',
+        transform: `scale(${canvasW / bgW}, ${canvasH / bgH})`,
+        transformOrigin: '0 0',
+      }}>
+        {effect
+          ? <AbsoluteFill style={style}>
+              <ClipFx item={item} fit="cover" width={bgW} height={bgH} frameOffset={frameOffset} />
+            </AbsoluteFill>
+          : item.kind === 'image'
+            ? <Img src={item.src!} style={style} />
+            : <RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
+                playbackRate={item.playbackRate ?? 1} volume={0} muted style={style} />}
+      </div>
     </AbsoluteFill>
   );
 }
@@ -325,6 +408,7 @@ interface MediaFillProps {
   borderRadius: number;
   gainAt: (frame: number) => number;
   browserRenderer: boolean;
+  onVideoFrame?: BrowserVideoProps['onVideoFrame'];
   onPreviewStatus?: SelectedPreviewStatusListener;
 }
 
@@ -358,7 +442,7 @@ function PlainMediaFill({ props, trimBefore, volume }: {
   trimBefore: number;
   volume: MediaVolume;
 }) {
-  const { item, fit, canvasW, canvasH, borderRadius, groupedAudio, browserRenderer, muted } = props;
+  const { item, fit, canvasW, canvasH, borderRadius, groupedAudio, browserRenderer, muted, onVideoFrame } = props;
   const style: CSSProperties = { width: '100%', height: '100%', objectFit: objectFitInsideVisualFrame(fit) };
   const still = item.kind === 'image' || item.kind === 'gif' || item.kind === 'svg';
   return (
@@ -367,12 +451,12 @@ function PlainMediaFill({ props, trimBefore, volume }: {
         ? <Img src={item.src!} style={style} />
         : item.denoisedSrc
           ? <><RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
-              playbackRate={item.playbackRate ?? 1} volume={0} muted style={style} />
+              playbackRate={item.playbackRate ?? 1} volume={0} muted style={style} onVideoFrame={onVideoFrame} />
             {!groupedAudio && !muted && <MixedRuntimeAudio item={item} browserRenderer={browserRenderer} trimBefore={trimBefore}
               playbackRate={item.playbackRate ?? 1} volume={volume} />}</>
           : <RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
               playbackRate={item.playbackRate ?? 1} volume={groupedAudio ? 0 : volume}
-              muted={groupedAudio || muted} style={style} />}
+              muted={groupedAudio || muted} style={style} onVideoFrame={onVideoFrame} />}
     </VisualClipSurface>
   );
 }

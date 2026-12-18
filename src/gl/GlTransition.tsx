@@ -12,7 +12,14 @@ import { glEffects } from './clipEffects';
 import { sourceSize, useCapturedFrame, type CapturedFrame } from './capturedFrame';
 import { createWaitScheduler } from './waitScheduler';
 import type { AspectFit, GlslTransitionType, TimelineItem, TransitionDirection } from '../editor/types';
-import { backgroundFillAppearanceFor, backgroundFillFilter } from '../editor/backgroundFill';
+import {
+  BACKGROUND_FILL_DOWNSAMPLE,
+  backgroundFillAppearanceFor,
+  backgroundFillFilter,
+  downsampledBackgroundFillAppearance,
+  downsampledBackgroundFillSize,
+  isBackgroundFillOccluded,
+} from '../editor/backgroundFill';
 import { appearanceAt, clipGeometryAt, clipOpacityAt } from '../editor/clipFade';
 import { flexCropRect, hasFlexCrop } from '../editor/flexCrop';
 import { offthreadTrimBefore, offthreadVideoTransparent, useRuntimeVideoDecoder, type ServerVideoDecoder } from '../editor/serverVideoDecoder';
@@ -71,6 +78,18 @@ function drawPlaced(ctx: CanvasRenderingContext2D, el: InputSource, fit: AspectF
   ctx.drawImage(el, (ctx.canvas.width - width) / 2, (ctx.canvas.height - height) / 2, width, height);
 }
 
+let glBlurScratchCanvas: HTMLCanvasElement | null = null;
+
+function getGlBlurScratchCanvas(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (!glBlurScratchCanvas) glBlurScratchCanvas = document.createElement('canvas');
+  if (glBlurScratchCanvas.width !== width || glBlurScratchCanvas.height !== height) {
+    glBlurScratchCanvas.width = width;
+    glBlurScratchCanvas.height = height;
+  }
+  return glBlurScratchCanvas;
+}
+
 function drawMediaFrame(
   ctx: CanvasRenderingContext2D,
   el: InputSource,
@@ -86,16 +105,45 @@ function drawMediaFrame(
   // The blur companion stays on the full canvas, like BackgroundFillLayer.
   const width = ctx.canvas.width;
   const height = ctx.canvas.height;
+  const srcDims = sourceSize(el);
+  const foregroundFit = backgroundFill ? 'contain' : fit;
+  const occluded = backgroundFill && !opaqueBackdrop && isBackgroundFillOccluded({
+    item,
+    fit: foregroundFit,
+    canvasW: width,
+    canvasH: height,
+    localFrame,
+    sourceWidth: srcDims.width,
+    sourceHeight: srcDims.height,
+    opaqueBackdrop,
+    hasGlEffect: glEffects(item).length > 0,
+  });
   if (opaqueBackdrop) {
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, width, height);
   }
-  if (backgroundFill || opaqueBackdrop) {
-    const backing = backgroundFillAppearanceFor(item, width, height);
-    ctx.save();
-    ctx.filter = backgroundFillFilter(backing, item.filters);
-    drawPlaced(ctx, el, 'cover', backing.overscanScale);
-    ctx.restore();
+  if ((backgroundFill || opaqueBackdrop) && !occluded) {
+    const backing = downsampledBackgroundFillAppearance(
+      backgroundFillAppearanceFor(item, width, height),
+      BACKGROUND_FILL_DOWNSAMPLE,
+    );
+    const small = downsampledBackgroundFillSize(width, height, BACKGROUND_FILL_DOWNSAMPLE);
+    const scratch = getGlBlurScratchCanvas(small.width, small.height);
+    const scratchCtx = scratch?.getContext('2d');
+    if (scratch && scratchCtx) {
+      scratchCtx.save();
+      scratchCtx.clearRect(0, 0, small.width, small.height);
+      scratchCtx.filter = backgroundFillFilter(backing, item.filters);
+      drawPlaced(scratchCtx, el, 'cover', backing.overscanScale);
+      scratchCtx.restore();
+      ctx.drawImage(scratch, 0, 0, width, height);
+    } else {
+      const fullBacking = backgroundFillAppearanceFor(item, width, height);
+      ctx.save();
+      ctx.filter = backgroundFillFilter(fullBacking, item.filters);
+      drawPlaced(ctx, el, 'cover', fullBacking.overscanScale);
+      ctx.restore();
+    }
   }
   // Primary photos retain an opaque bed through their foreground fade. For
   // other clips opacity is still applied once after the effect graph.
@@ -120,8 +168,7 @@ function drawMediaFrame(
     ctx.scale(zoom.magnification, zoom.magnification);
     ctx.translate(-zoom.focalX * width, -zoom.focalY * height);
   }
-  const foregroundFit = backgroundFill ? 'contain' : fit;
-  const rect = visibleVisualFrameRect({ width, height }, sourceSize(el), foregroundFit);
+  const rect = visibleVisualFrameRect({ width, height }, srcDims, foregroundFit);
   const radius = clampVisualBorderRadius(appearance.borderRadius, rect);
   if (radius) {
     ctx.beginPath();

@@ -1,6 +1,6 @@
 import { StaticMgMeasure } from './StaticMgMeasure';
 import { mgLayoutEnabled } from './mgLayoutGeometry';
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AbsoluteFill, Sequence, useCurrentFrame, useRemotionEnvironment } from 'remotion';
 import { CaptionsLayer } from '../captions/CaptionsLayer';
 import { GlTransition } from '../gl/GlTransition';
@@ -17,11 +17,11 @@ import { PreviewTransitionIn } from './transitionPreview.tsx';
 import { previewTransitionType } from './transitionPreview';
 import { TimelineReadinessGate } from './TimelineReadinessGate';
 import { timelineReadinessKey } from './timelineReadinessKey';
-import { isBackgroundFillActive } from './backgroundFill';
+import { isBackgroundFillActive, isBackgroundFillOccluded } from './backgroundFill';
 import { ClipWrapper } from './TimelineClipWrapper';
 import { GlTransitionVisibility } from './GlTransitionVisibility';
 import { updateReadyGlWindows } from './glTransitionVisibilityState';
-import { AudioClip, BackgroundFillLayer, ContinuousVideoAudio, MediaFill, SharedVideoVisualGroup, VisualClipSurface } from './TimelineMediaLayer';
+import { AudioClip, BackgroundFillLayer, ContinuousVideoAudio, drawDownsampledBackgroundFill, MediaFill, SharedBackgroundFillCanvas, SharedVideoVisualGroup, VisualClipSurface } from './TimelineMediaLayer';
 import { firstGlEffect } from '../gl/clipEffects';
 import { continuousVideoAudioGroups, shareableVisualItem } from './transitionAudio';
 import { timelineItemAssetId } from './mediaAssetUsage';
@@ -140,6 +140,78 @@ function SelectedPreviewStatusReporter({ status, listener }: {
     return () => listener({ ...snapshot, phase: 'inactive' });
   }, [listener, status.kind, status.targetId, status.adapter, status.phase, status.fallbackReason]);
   return null;
+}
+
+function VisualMediaSlot({
+  item,
+  frameOffset,
+  fit,
+  fillBackground,
+  opaqueBackdrop,
+  hiddenByCaptions,
+  muted,
+  groupedAudio,
+  gainAt,
+  canvasW,
+  canvasH,
+  browserRenderer,
+  onPreviewStatus,
+}: {
+  item: TimelineItem;
+  frameOffset: number;
+  fit: AspectFit;
+  fillBackground: boolean;
+  opaqueBackdrop: boolean;
+  hiddenByCaptions: boolean;
+  muted: boolean;
+  groupedAudio: boolean;
+  gainAt: (frame: number) => number;
+  canvasW: number;
+  canvasH: number;
+  browserRenderer: boolean;
+  onPreviewStatus?: SelectedPreviewStatusListener;
+}) {
+  const localFrame = useCurrentFrame() + frameOffset;
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasGlEffect = !!firstGlEffect(item);
+  const foregroundFit: AspectFit = fillBackground ? 'contain' : fit;
+  const occluded = fillBackground && !opaqueBackdrop && isBackgroundFillOccluded({
+    item,
+    fit: foregroundFit,
+    canvasW,
+    canvasH,
+    localFrame,
+    sourceWidth: item.width,
+    sourceHeight: item.height,
+    opaqueBackdrop,
+    hasGlEffect,
+  });
+  const needsBackground = (fillBackground || opaqueBackdrop) && !occluded;
+  const shareForegroundFrame = needsBackground && browserRenderer && item.kind === 'video' && !hasGlEffect;
+  const handleVideoFrame = useCallback((frameSource: CanvasImageSource) => {
+    const canvas = bgCanvasRef.current;
+    if (!canvas) return;
+    drawDownsampledBackgroundFill(canvas, frameSource, item, canvasW, canvasH);
+  }, [item, canvasW, canvasH]);
+  return (
+    <>
+      {needsBackground && (shareForegroundFrame
+        ? <SharedBackgroundFillCanvas canvasRef={bgCanvasRef} item={item} frameOffset={frameOffset}
+            canvasW={canvasW} canvasH={canvasH} opaqueBackdrop={opaqueBackdrop} />
+        : <BackgroundFillLayer item={item} frameOffset={frameOffset} canvasW={canvasW}
+            canvasH={canvasH} browserRenderer={browserRenderer} opaqueBackdrop={opaqueBackdrop} />)}
+      <ClipWrapper item={item} frameOffset={frameOffset} hiddenByCaptions={hiddenByCaptions}>
+        {(borderRadius) => (
+          <MediaFill item={item} frameOffset={frameOffset} fit={foregroundFit}
+            muted={muted} groupedAudio={groupedAudio}
+            gainAt={gainAt} canvasW={canvasW} canvasH={canvasH}
+            borderRadius={borderRadius} browserRenderer={browserRenderer}
+            onVideoFrame={shareForegroundFrame ? handleVideoFrame : undefined}
+            onPreviewStatus={onPreviewStatus} />
+        )}
+      </ClipWrapper>
+    </>
+  );
 }
 
 function TimelineContent({ state, project, transparent, browserRenderer = false, selectedItemId, onSelectedPreviewStatus, sequenceLimits, forceMuted = false, mobilePreview = false }: TimelineCompositionProps) {
@@ -347,38 +419,53 @@ function TimelineContent({ state, project, transparent, browserRenderer = false,
           && !isXmtGraphicCard(item)
           && !isXmtBackdrop(item)
           && previewTextEditFields(item) !== null;
-        const fillBackground = isBackgroundFillActive(state, item);
+        const pool = project?.assets ?? state.assets ?? [];
+        const poolAssetId = (!item.width || !item.height) ? timelineItemAssetId(item, pool) : null;
+        const poolAsset = poolAssetId ? pool.find((candidate) => candidate.id === poolAssetId) : undefined;
+        const resolvedItem = (!item.width || !item.height) && poolAsset?.width && poolAsset?.height
+          ? { ...item, width: poolAsset.width, height: poolAsset.height }
+          : item;
+        const fillBackground = isBackgroundFillActive(state, resolvedItem);
         // A primary photo fades its foreground, not the entire composition.
         // Nested timelines and overlay images retain their native alpha.
-        const opaqueBackdrop = !transparent && item.kind === 'image'
-          && item.track === defaultTrackId(state, 'video');
-        const foreground = (
-          <ClipWrapper item={item} frameOffset={-eb} hiddenByCaptions={hiddenByCaptions}>
-            {(borderRadius) => item.kind === 'sequence'
-              ? <VisualClipSurface item={item} fit={fit} canvasW={state.width} canvasH={state.height} borderRadius={borderRadius}>
-                  <NestedSequenceLayer item={item} project={project} parentWidth={state.width} parentHeight={state.height} fit={fit} frameOffset={-eb} browserRenderer={browserRenderer} sequenceLimits={sequenceLimits} muted={isMuted(item.track)} mobilePreview={mobilePreview} measure={environment.isPlayer && item.id === selectedItemId && !!mgLayoutEnabled(item)} />
-                </VisualClipSurface>
-              : item.kind === 'motion-graphic'
-              ? <ItemLayer item={item} canvasW={state.width} canvasH={state.height} fit={fit} borderRadius={borderRadius} measure={environment.isPlayer && item.id === selectedItemId} />
-              : item.kind === 'text'
-              ? <TextLayer item={item} canvasW={state.width} canvasH={state.height} fit={fit} />
-              : item.kind === 'solid'
-              ? <SolidLayer item={item} canvasW={state.width} canvasH={state.height} borderRadius={borderRadius} />
-              : <MediaFill item={item} frameOffset={-eb} fit={fillBackground ? 'contain' : fit}
-                  muted={isMuted(item.track)} groupedAudio={groupedVideoIds.has(item.id)}
-                  gainAt={(frame) => duckGain(item.track, frame)} canvasW={state.width} canvasH={state.height}
-                  borderRadius={borderRadius} browserRenderer={browserRenderer}
-                  onPreviewStatus={environment.isPlayer && item.id === selectedItemId && !selectedEffectStaticStatus
-                    ? onSelectedPreviewStatus : undefined} />}
-          </ClipWrapper>
-        );
-        const content = (
-          <>
-            {(fillBackground || opaqueBackdrop) && <BackgroundFillLayer item={item} frameOffset={-eb} canvasW={state.width}
-              canvasH={state.height} browserRenderer={browserRenderer} opaqueBackdrop={opaqueBackdrop} />}
-            {foreground}
-          </>
-        );
+        const opaqueBackdrop = !transparent && resolvedItem.kind === 'image'
+          && resolvedItem.track === defaultTrackId(state, 'video');
+        const isMediaLeaf = resolvedItem.kind !== 'sequence'
+          && resolvedItem.kind !== 'motion-graphic'
+          && resolvedItem.kind !== 'text'
+          && resolvedItem.kind !== 'solid';
+        const content = isMediaLeaf
+          ? (
+            <VisualMediaSlot
+              item={resolvedItem}
+              frameOffset={-eb}
+              fit={fit}
+              fillBackground={fillBackground}
+              opaqueBackdrop={opaqueBackdrop}
+              hiddenByCaptions={hiddenByCaptions}
+              muted={isMuted(resolvedItem.track)}
+              groupedAudio={groupedVideoIds.has(resolvedItem.id)}
+              gainAt={(frame) => duckGain(resolvedItem.track, frame)}
+              canvasW={state.width}
+              canvasH={state.height}
+              browserRenderer={browserRenderer}
+              onPreviewStatus={environment.isPlayer && resolvedItem.id === selectedItemId && !selectedEffectStaticStatus
+                ? onSelectedPreviewStatus : undefined}
+            />
+          )
+          : (
+            <ClipWrapper item={resolvedItem} frameOffset={-eb} hiddenByCaptions={hiddenByCaptions}>
+              {(borderRadius) => resolvedItem.kind === 'sequence'
+                ? <VisualClipSurface item={resolvedItem} fit={fit} canvasW={state.width} canvasH={state.height} borderRadius={borderRadius}>
+                    <NestedSequenceLayer item={resolvedItem} project={project} parentWidth={state.width} parentHeight={state.height} fit={fit} frameOffset={-eb} browserRenderer={browserRenderer} sequenceLimits={sequenceLimits} muted={isMuted(resolvedItem.track)} mobilePreview={mobilePreview} measure={environment.isPlayer && resolvedItem.id === selectedItemId && !!mgLayoutEnabled(resolvedItem)} />
+                  </VisualClipSurface>
+                : resolvedItem.kind === 'motion-graphic'
+                ? <ItemLayer item={resolvedItem} canvasW={state.width} canvasH={state.height} fit={fit} borderRadius={borderRadius} measure={environment.isPlayer && resolvedItem.id === selectedItemId} />
+                : resolvedItem.kind === 'text'
+                ? <TextLayer item={resolvedItem} canvasW={state.width} canvasH={state.height} fit={fit} />
+                : <SolidLayer item={resolvedItem} canvasW={state.width} canvasH={state.height} borderRadius={borderRadius} />}
+            </ClipWrapper>
+          );
         return (
           <Sequence key={item.id} from={item.startFrame - eb} durationInFrames={item.durationInFrames + eb + ea} premountFor={premountFrames} name={item.name}>
             <GlTransitionVisibility itemId={item.id} sequenceFrom={item.startFrame - eb}

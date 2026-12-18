@@ -69,39 +69,56 @@ const AUDIO_SINK_PATCHED = [
 // `// src/get-sink.ts` 这行注释在文件里出现两次（esbuild 把同名模块的注释也带进来），
 // 所以锚在 makeSinks 的收尾上：钩子必须紧跟在它之后（要引用 makeSinks 本身）。
 const GET_SINK_ANCHOR = '    dispose: () => input.dispose()\n  };\n};\n\n// src/get-sink.ts\n';
-const GET_SINK_HEAD = '    dispose: () => input.dispose()\n  };\n};\n\n';
+const GET_SINK_HEAD = '    xmtInput: input,\n    dispose: () => input.dispose()\n  };\n};\n\n';
 
 const OPEN_SOURCE_BLOCK = `// ── xmt：Windows 导出逐素材真实解帧预检（config/xmtDecoderProbe.ts 构建期注入）──
+let xmtDirectProbeInput = null;
 async function xmtSelectDecoderOptions(src, input, videoTrack) {
   if (typeof window === "undefined" || !window.__XMT_EXPORTING__) return {};
   const runtime = window.__XMT_EXPORT_ACCELERATION__;
   if (!runtime?.selectDecoder) return {};
+  const direct = xmtDirectProbeInput && xmtDirectProbeInput.src === src && xmtDirectProbeInput.input === input
+    ? xmtDirectProbeInput : null;
   return runtime.selectDecoder({
     source: src,
     signal: window.__XMT_EXPORT_SIGNAL__,
     probe: async (candidate, probeSignal) => {
-      // Each probe owns its input. A deadline must dispose native decoders and
-      // pending reads before another candidate starts; it must not dispose the
-      // render input shared by makeSinks.
-      const probeRetryDelay = (attempts, err) => probeSignal?.aborted ? null : getRetryDelay(attempts, err);
-      const probeInput = new Input2({ formats: ALL_FORMATS2,
-        source: new UrlSource2(src, {
-          getRetryDelay: probeRetryDelay,
-          parallelism: 1,
-          maxCacheSize: 8 * 1024 * 1024,
-          requestInit: { signal: probeSignal },
-        }) });
-      const abort = () => probeInput.dispose();
+      // Fast path during xmtOpenExportSource: reuse the already-opened makeSinks
+      // Input + parsed videoTrack for the first candidate so we only open ONE
+      // HTTP Range stream and download the MP4 moov atom ONCE per asset.
+      // If that candidate fails or times out, later candidates get an isolated probeInput.
+      const reuseDirect = Boolean(direct && !direct.used && videoTrack);
+      if (reuseDirect) direct.used = true;
+      let probeInput = reuseDirect ? input : null;
+      let track = reuseDirect ? videoTrack : null;
+      if (!probeInput) {
+        const probeRetryDelay = (attempts, err) => probeSignal?.aborted ? null : getRetryDelay(attempts, err);
+        probeInput = new Input2({ formats: ALL_FORMATS2,
+          source: new UrlSource2(src, {
+            getRetryDelay: probeRetryDelay,
+            parallelism: 1,
+            maxCacheSize: 8 * 1024 * 1024,
+            requestInit: { signal: probeSignal },
+          }) });
+      }
+      let activeIter = null;
+      const abort = () => {
+        try { void activeIter?.return?.()?.catch?.(() => {}); } catch {}
+        if (!reuseDirect) {
+          try { probeInput.dispose(); } catch {}
+        }
+      };
       probeSignal?.addEventListener('abort', abort, { once: true });
       try {
         probeSignal?.throwIfAborted();
-        const track = await probeInput.getPrimaryVideoTrack();
+        if (!track) track = await probeInput.getPrimaryVideoTrack();
         if (!track) throw new Error('素材没有视频轨');
         const probeSink = new VideoSampleSink(track, candidate);
         const start = await probeInput.getFirstTimestamp([track]);
         let frames = 0;
         const startedAt = performance.now();
-        for await (const sample of probeSink.samples(start, start + 1)) {
+        activeIter = probeSink.samples(start, start + 1);
+        for await (const sample of activeIter) {
           try { frames += 1; probeSignal?.throwIfAborted(); }
           finally { sample.close(); }
           if (frames >= 16) break;
@@ -110,26 +127,36 @@ async function xmtSelectDecoderOptions(src, input, videoTrack) {
         return { frames, elapsedMs: performance.now() - startedAt };
       } finally {
         probeSignal?.removeEventListener('abort', abort);
-        probeInput.dispose();
+        try { void activeIter?.return?.()?.catch?.(() => {}); } catch {}
+        if (!reuseDirect) {
+          try { probeInput.dispose(); } catch {}
+        }
       }
     }
   });
 }
-async function xmtOpenExportSource(src, signal, timeInSeconds) {
+async function xmtOpenExportSource(src, signal, timeOrOptions) {
+  const opts = timeOrOptions && typeof timeOrOptions === "object" ? timeOrOptions : null;
+  const seekTimes = opts
+    ? (Array.isArray(opts.seekTimes) ? opts.seekTimes.filter((t) => Number.isFinite(t) && t >= 0) : [])
+    : (Number.isFinite(timeOrOptions) && timeOrOptions >= 0 ? [timeOrOptions] : []);
+  const checkAudio = opts ? opts.checkAudio !== false : true;
   const hadRoute = typeof window !== "undefined"
     && Boolean(window.__XMT_EXPORT_ACCELERATION__?.hasDecoderRoute?.(src));
   const sinks = makeSinks(src, void 0, void 0, { signal });
+  const prevDirect = xmtDirectProbeInput;
+  xmtDirectProbeInput = { src, input: sinks.xmtInput ?? null, used: false };
   try {
     const resolved = await sinks.promise;
     if (typeof resolved === "string") throw new Error(\`素材打开失败：\${resolved}（\${src}）\`);
     const video = await resolved.getVideo();
     if (typeof video === "string") throw new Error(\`素材视频轨打开失败：\${video}（\${src}）\`);
-    // A runtime repair must validate the failed seek, not only the first 16
-    // frames. Reuse the selected sink and close the sample even on cancellation.
-    if (Number.isFinite(timeInSeconds) && timeInSeconds >= 0) {
-      await verifyExportVideoSeek(video.sampleSink, timeInSeconds, signal);
-      if (hadRoute) return;
+    // Validate every requested seek timestamp on the same opened VideoSampleSink
+    // so we never re-open the file or re-download moov per cut point.
+    for (const seekTime of seekTimes) {
+      await verifyExportVideoSeek(video.sampleSink, seekTime, signal);
     }
+    if (!checkAudio || (seekTimes.length > 0 && hadRoute)) return;
     const audio = await resolved.getAudio(null);
     if (typeof audio === "string") {
       if (audio !== "no-audio-track") {
@@ -155,6 +182,7 @@ async function xmtOpenExportSource(src, signal, timeInSeconds) {
       sample?.close();
     }
   } finally {
+    xmtDirectProbeInput = prevDirect;
     sinks.dispose();
   }
 }
