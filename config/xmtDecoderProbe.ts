@@ -131,7 +131,48 @@ async function xmtOpenExportSource(src, signal, timeInSeconds) {
     sinks.dispose();
   }
 }
-if (typeof globalThis !== "undefined") globalThis.__XMT_EXPORT_OPEN_SOURCE__ = xmtOpenExportSource;
+async function xmtProbeExportAudio(src, signal) {
+  const sinks = makeSinks(src, void 0, void 0, { signal });
+  const abort = () => sinks.dispose();
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    signal?.throwIfAborted();
+    const resolved = await sinks.promise;
+    if (typeof resolved === "string") throw new Error(\`音频打开失败：\${resolved}（\${src}）\`);
+    const audio = await resolved.getAudio(null);
+    if (typeof audio === "string") {
+      if (audio === "no-audio-track") return { frames: 0, elapsedMs: 0 };
+      throw new Error(\`音频轨无法解码：\${audio}（\${src}）\`);
+    }
+    let start = 0;
+    try {
+      start = await audio.xmtFirstTimestamp();
+    } catch {
+      start = 0;
+    }
+    const startedAt = performance.now();
+    let frames = 0;
+    const from = Math.max(0, start);
+    for await (const sample of audio.sampleSink.samples(from, from + 0.5)) {
+      try {
+        frames += 1;
+        signal?.throwIfAborted();
+      } finally {
+        sample.close();
+      }
+      if (frames >= 1) break;
+    }
+    if (!frames) throw new Error(\`音频真实解码探针没有产出采样（\${src}）\`);
+    return { frames, elapsedMs: performance.now() - startedAt };
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    sinks.dispose();
+  }
+}
+if (typeof globalThis !== "undefined") {
+  globalThis.__XMT_EXPORT_OPEN_SOURCE__ = xmtOpenExportSource;
+  globalThis.__XMT_EXPORT_PROBE_AUDIO__ = xmtProbeExportAudio;
+}
 
 `;
 

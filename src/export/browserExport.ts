@@ -23,7 +23,7 @@ interface ExportAccelerationRuntime {
   markPrepared?: (token: unknown) => void;
   finishAttempt?: (token: unknown, result: unknown, blob: Blob) => void;
   failAttempt?: (token: unknown, error: unknown) => void;
-  prepareProject?: (input: { project?: unknown; sources: string[]; signal?: AbortSignal; openSource?: unknown; output?: { width: number; height: number; fps: number } }) => Promise<unknown>;
+  prepareProject?: (input: { project?: unknown; sources: string[]; signal?: AbortSignal; openSource?: unknown; probeAudio?: unknown; output?: { width: number; height: number; fps: number } }) => Promise<unknown>;
   recoverDecoder?: (input: { error: unknown; signal?: AbortSignal; openSource?: unknown }) => Promise<boolean | undefined>;
   shouldFallbackEncoder?: (error: unknown) => boolean | undefined;
   delayRenderTimeoutMs?: number;
@@ -34,6 +34,7 @@ interface ExportFlagWindow {
   __XMT_EXPORT_SIGNAL__?: AbortSignal;
   __XMT_EXPORT_DECODER_BANK_LIMIT__?: number;
   __XMT_EXPORT_OPEN_SOURCE__?: (src: string, signal?: AbortSignal, timeInSeconds?: number) => Promise<void>;
+  __XMT_EXPORT_PROBE_AUDIO__?: (src: string, signal?: AbortSignal) => Promise<{ frames: number; elapsedMs: number }>;
   __XMT_EXPORT_RENDER_PHASE__?: (phase: string, info?: {
     outputTarget?: string | null;
     useHtmlInCanvas?: boolean;
@@ -296,7 +297,7 @@ async function executeBrowserRender(
       // Every browser waits for server readiness and real decoding before render.
       if (!projectPrepared) {
         options.onStatus?.({ type: 'stage', stage: 'checking' });
-        await runtime?.prepareProject?.({ project: exportInputs, sources, signal, openSource: w.__XMT_EXPORT_OPEN_SOURCE__, output: { width, height, fps: state.fps } });
+        await runtime?.prepareProject?.({ project: exportInputs, sources, signal, openSource: w.__XMT_EXPORT_OPEN_SOURCE__, probeAudio: w.__XMT_EXPORT_PROBE_AUDIO__, output: { width, height, fps: state.fps } });
         projectPrepared = true;
       }
       throwIfAborted(signal);
