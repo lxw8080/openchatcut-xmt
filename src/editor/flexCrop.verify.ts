@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { previewTransformPivot, rotatePreviewTransform, uniformScaleAxesPreviewTransform } from '../components/preview/previewTransform';
+import { objectFitInsideVisualFrame } from './visualFrameGeometry';
 import {
   flexCropClipPath,
   flexCropEdgeMax,
@@ -82,5 +83,8 @@ assert.ok(clampedLeft !== undefined && Math.abs(clampedLeft - flexCropEdgeMax({ 
   const rotated = rotatePreviewTransform(0, pivot, { x: pivot.x, y: pivot.y - 100 }, { x: pivot.x + 100, y: pivot.y });
   assert.equal(rotated, 90);
 }
+// Clips without explicit width/height must never stretch (object-fit: fill) inside a portrait canvas.
+assert.equal(objectFitInsideVisualFrame('contain'), 'contain');
+assert.equal(objectFitInsideVisualFrame('cover'), 'cover');
 
 console.log('flexCrop.verify: ok');

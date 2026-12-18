@@ -57,13 +57,15 @@ export function visibleVisualFrameRect(
 }
 
 /**
- * Replaced media inside {@link visibleVisualFrameRect} already sits in the
- * contain/cover box. `contain` again letterboxes when the file's real aspect
- * differs from stored width/height (often 5–15px top/bottom) while the orange
- * outline hugs the metadata box. `fill` paints to that box; `cover` stays cover.
+ * Replaced media inside {@link visibleVisualFrameRect} must preserve its
+ * intrinsic aspect ratio: clips without explicit `item.width`/`item.height`
+ * (e.g. XMT generated shots) fall back to the full canvas box, where `fill`
+ * stretches 16:9 footage vertically into a 9:16 portrait canvas. Keeping
+ * `contain` fills the exact box when dimensions match and never distorts when
+ * dimensions are absent or mismatched.
  */
-export function objectFitInsideVisualFrame(fit: AspectFit): 'cover' | 'fill' {
-  return fit === 'cover' ? 'cover' : 'fill';
+export function objectFitInsideVisualFrame(fit: AspectFit): 'cover' | 'contain' {
+  return fit === 'cover' ? 'cover' : 'contain';
 }
 
 /** CSS normalizes over-large radii too, but resolving here keeps preview/export geometry explicit. */

@@ -344,7 +344,7 @@ function EffectMediaFill({ props, trimBefore, volume }: {
   return (
     <>
       <VisualClipSurface item={item} fit={fit} canvasW={canvasW} canvasH={canvasH} borderRadius={borderRadius}>
-        <ClipFx item={item} fit={fit === 'contain' ? 'cover' : fit} width={Math.max(1, Math.round(frame.width))}
+        <ClipFx item={item} fit={fit} width={Math.max(1, Math.round(frame.width))}
           height={Math.max(1, Math.round(frame.height))} frameOffset={frameOffset} onPreviewStatus={onPreviewStatus} />
       </VisualClipSurface>
       {item.kind !== 'image' && !groupedAudio && !muted && <MixedRuntimeAudio item={item} browserRenderer={browserRenderer}
