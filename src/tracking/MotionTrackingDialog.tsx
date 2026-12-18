@@ -4,6 +4,7 @@ import type { EditorCommands } from '../editor/store';
 import type { TimelineItem, TimelineState } from '../editor/types';
 import { Icon } from '../components/icons';
 import { useT } from '../i18n/locale';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { analyzeMotion } from './analyzeMotion';
 import { buildTrackingKeyframeActions, trackingTargets, type TrackingApplyMode } from './keyframeActions';
 import { TrackingError, type TrackingProgress, type TrackingRegion, type TrackingResult } from './types';
@@ -116,6 +117,7 @@ export function MotionTrackingDialog({ state, commands, item, onClose }: MotionT
   const locked = !!target && !!state.tracks?.[target.track]?.locked;
   const percent = analysis.progress ? Math.round(analysis.progress.processedFrames * 100 / Math.max(1, analysis.progress.totalFrames)) : 0;
   const close = () => { analysis.cancel(); onClose(); };
+  useEscapeKey(close);
   const apply = () => {
     if (!analysis.result || !target || locked) return;
     const actions = buildTrackingKeyframeActions({ state, source: item, target, result: analysis.result, mode });

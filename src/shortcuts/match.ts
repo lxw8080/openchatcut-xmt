@@ -141,8 +141,9 @@ export function matchShortcut(
         // allow arrowleft vs ← already normalized to arrowleft
         if (chord.key !== key) continue;
       }
-      // Mod = meta on Mac, ctrl on Windows
-      const wantMod = chord.mod;
+      // Mod = meta on Mac, ctrl on Windows. Explicit "Ctrl + …" rows (such as
+      // move-to-boundary) map to Ctrl on non-Mac where Control is not separate.
+      const wantMod = chord.mod || (!isMac && chord.ctrl);
       const hasMod = isMac ? e.metaKey : e.ctrlKey;
       if (wantMod !== hasMod) continue;
       // explicit Ctrl (rare) — on Mac must be ctrlKey; on Win same as mod if only ctrl

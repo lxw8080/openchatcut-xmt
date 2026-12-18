@@ -53,6 +53,20 @@ export function anchoredTimelineScrollLeftForFrame(
   );
 }
 
+/** Playhead viewport X when visible, else the center of the scrollable lane viewport. */
+export function timelinePlayheadAnchorX(
+  frame: number,
+  scrollLeft: number,
+  viewportWidth: number,
+  headerWidth: number,
+  pixelsPerFrame: number,
+): number {
+  const x = headerWidth + frame * pixelsPerFrame - scrollLeft;
+  return x >= headerWidth && x < viewportWidth
+    ? x
+    : headerWidth + Math.max(0, viewportWidth - headerWidth) / 2;
+}
+
 export function defaultTimelineZoom(
   fps: number,
   basePixelsPerFrame: number,

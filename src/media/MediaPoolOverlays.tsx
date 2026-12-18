@@ -1,12 +1,14 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, type CSSProperties, type RefObject } from 'react';
 import type { MediaAsset, MediaFolder } from '../editor/types';
+import type { MusicAnalysisCardState } from '../audio/intelligence/useMusicAnalysisCards';
 import { useT } from '../i18n/locale';
 import { theme } from '../theme';
 import { AssetExportButton } from './AssetExportButton';
 import { folderPath } from './mediaPoolFormat';
 import { AssetMenuDestinations } from './AssetMenuDestinations';
 import type { MediaSortKey, MediaTypeFilter } from './mediaPoolFilter';
+import { MediaListDialog } from './MediaPoolDialogs';
 
 interface AssetMenuPortalProps {
   asset?: MediaAsset;
@@ -201,7 +203,19 @@ function AssetMenuActions(props: AssetMenuPortalProps & { asset: MediaAsset }) {
   );
 }
 
-export function MissingMediaBanner({ count, onOpen }: { count: number; onOpen: () => void }) {
+const bannerButton: CSSProperties = {
+  background: theme.hover, color: theme.text, border: `0.5px solid ${theme.border}`, borderRadius: 3,
+  padding: '4px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer',
+};
+
+interface MissingMediaBannerProps {
+  count: number;
+  onOpen: () => void;
+  /** Remove every offline asset at once (rows left behind by dead remote sources); absent when the pool is read-only. */
+  onRemoveAll?: () => void;
+}
+
+export function MissingMediaBanner({ count, onOpen, onRemoveAll }: MissingMediaBannerProps) {
   const t = useT();
   if (count === 0) return null;
   return (
@@ -214,12 +228,31 @@ export function MissingMediaBanner({ count, onOpen }: { count: number; onOpen: (
       <span style={{ flex: 1, minWidth: 140 }}>
         {t('有 {n} 个素材丢失或无法加载。选择文件夹搜索，或从行内重新链接。', { n: count })}
       </span>
-      <button type="button" onClick={onOpen} style={{
-        background: theme.hover, color: theme.text, border: `0.5px solid ${theme.border}`, borderRadius: 3,
-        padding: '4px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer',
-      }}>
-        {t('重新链接离线素材')}
-      </button>
+      <button type="button" onClick={onOpen} style={bannerButton}>{t('重新链接离线素材')}</button>
+      {onRemoveAll && (
+        <button type="button" onClick={onRemoveAll} style={{ ...bannerButton, color: theme.danger }}>
+          {t('移除全部失效素材')}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One line for the whole pool instead of a "models not installed" badge on every audio and
+ * video card: the badge only ever said the same thing, and repeated per card it read like
+ * a problem with each asset.
+ */
+export function MusicModelsNotice({ cards }: { cards: ReadonlyMap<string, MusicAnalysisCardState> }) {
+  const t = useT();
+  let unavailable = false;
+  for (const state of cards.values()) {
+    if (state.state === 'unavailable') { unavailable = true; break; }
+  }
+  if (!unavailable) return null;
+  return (
+    <div className="cc-media-export-guide" role="note">
+      {t('本地音乐分析模型未安装，素材卡片暂不显示分析入口。在 设置 → 本地 AI 中安装「节拍」与「音乐语义」模型包后即可分析。')}
     </div>
   );
 }
@@ -236,42 +269,35 @@ interface RelinkAllDialogProps {
 }
 
 export function RelinkAllDialog(props: RelinkAllDialogProps) {
+  const { inputRef } = props;
   const t = useT();
   if (!props.open) return null;
   return (
-    <div className="cc-modal-backdrop" role="dialog" aria-modal="true" aria-label={t('重新链接离线素材')} onClick={props.onClose}>
-      <div className="cc-modal" style={{ width: 'min(420px, 92vw)', maxHeight: '70vh', overflow: 'auto' }} onClick={(event) => event.stopPropagation()}>
-        <strong>{t('重新链接离线素材')}</strong>
-        <p style={{ margin: '8px 0 12px', fontSize: 12, color: theme.textMuted, lineHeight: 1.45 }}>{t('工程中的文件已移动或重命名。选一个文件夹按文件名批量重链，或从下方逐个重新链接。')}</p>
+    <MediaListDialog title={t('重新链接离线素材')}
+      detail={t('工程中的文件已移动或重命名。选一个文件夹按文件名批量重链，或从下方逐个重新链接。')}
+      onClose={props.onClose}>
         <input
-          ref={(node) => {
-            props.inputRef.current = node;
-            // React does not understand webkitdirectory; without it the button
-            // opens a plain file picker and folder relink can never work.
-            node?.setAttribute('webkitdirectory', '');
-            node?.setAttribute('directory', '');
-          }}
+          ref={inputRef}
+          {...{ webkitdirectory: '', directory: '' }}
           type="file" multiple hidden onChange={(event) => props.onPickFolder(event.target.files)}
         />
-        <button type="button" className="primary" disabled={props.busy} onClick={() => props.inputRef.current?.click()} style={{ width: '100%', marginBottom: 10 }}>
+        <button type="button" className="primary" disabled={props.busy} onClick={() => inputRef.current?.click()}>
           {props.busy ? t('正在按文件名匹配…') : t('选择文件夹批量重链（按文件名匹配）')}
         </button>
-        {props.message && <div style={{ fontSize: 12, color: `color-mix(in srgb, ${theme.success} 65%, ${theme.textStrong})`, margin: '0 0 10px' }}>{props.message}</div>}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {props.message && <p className="cc-media-list-dialog-detail cc-media-list-dialog-status" role="status" tabIndex={0} style={{ color: `color-mix(in srgb, ${theme.success} 65%, ${theme.textStrong})` }}>{props.message}</p>}
+        <div className="cc-media-list-dialog-list" tabIndex={0} role="region" aria-label={t('重新链接离线素材')}>
           {props.missingAssets.map((asset) => <RelinkRow key={asset.id} asset={asset} onRelink={props.onRelink} />)}
           {props.missingAssets.length === 0 && <div style={{ fontSize: 12, color: theme.textDim }}>{t('没有待重链的素材')}</div>}
         </div>
-        <div style={{ marginTop: 12 }}><button type="button" onClick={props.onClose}>{t('关闭')}</button></div>
-      </div>
-    </div>
+    </MediaListDialog>
   );
 }
 
 function RelinkRow({ asset, onRelink }: { asset: MediaAsset; onRelink: (id: string) => void }) {
   const t = useT();
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 4, background: theme.panelAlt }}>
-      <span style={{ flex: 1, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{asset.name}</span>
+    <div className="cc-media-relink-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 4, background: theme.panelAlt }}>
+      <span style={{ flex: '1 1 140px', minWidth: 0, fontSize: 13, overflowWrap: 'anywhere' }}>{asset.name}</span>
       <button type="button" className="primary" onClick={() => onRelink(asset.id)} style={{ flexShrink: 0 }}>{t('重新链接文件')}</button>
     </div>
   );

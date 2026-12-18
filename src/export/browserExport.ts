@@ -3,7 +3,7 @@ import type { ComponentType } from 'react';
 import type { TimelineCompositionProps } from '../editor/TimelineComposition';
 import { timelineDuration, type ProjectDoc, type TimelineState } from '../editor/types';
 import { resolveTimelineRenderPlan } from '../editor/sequenceGraph';
-import { webScaledExportDimensions, type ExportResolution } from './mediaSettings';
+import { H264_HARDWARE_MAX_DIMENSION, webScaledExportDimensions, type ExportResolution } from './mediaSettings';
 import { collectExportMediaPlan } from './exportMediaPlan';
 import { createExportFailure, ExportFailureError } from './exportFailure';
 import { withBrowserRenderSlot } from './browserRenderQueue';
@@ -258,7 +258,12 @@ async function executeBrowserRender(
   const preflight = await (runtime?.selectEncoder?.({
     codec, width, height, bitrate: config.videoBitrate, fps: state.fps, signal,
   }) ?? Promise.resolve({ hardwareAcceleration: 'prefer-hardware' as const, reason: '未加载编码预检运行时' }));
-  options.onStatus?.({ type: 'encoder', preference: preflight.hardwareAcceleration, reason: preflight.reason ?? '' });
+  // Hardware H.264 encoders cap each dimension at 4096px; fall back to software up front when exceeded.
+  const oversizeForHardware = codec === 'h264'
+    && (width > H264_HARDWARE_MAX_DIMENSION || height > H264_HARDWARE_MAX_DIMENSION);
+  const initialPreference = oversizeForHardware ? 'prefer-software' as const : preflight.hardwareAcceleration;
+  const initialReason = oversizeForHardware ? '导出尺寸超过 4096px 硬件 H.264 上限，改走软件编码' : (preflight.reason ?? '');
+  options.onStatus?.({ type: 'encoder', preference: initialPreference, reason: initialReason });
   let projectPrepared = false;
   let attemptNumber = 0;
   const attemptRender = async (hardwareAcceleration: 'prefer-hardware' | 'prefer-software') => {
@@ -338,11 +343,11 @@ async function executeBrowserRender(
   };
   const startedAt = performance.now();
   const logPath = (path: string): void => {
-    console.info(`[export] 编码路径：${path}，预检：${preflight.reason ?? '无'}，总耗时 ${((performance.now() - startedAt) / 1000).toFixed(1)}s`);
+    console.info(`[export] 编码路径：${path}，预检：${initialReason || '无'}，总耗时 ${((performance.now() - startedAt) / 1000).toFixed(1)}s`);
   };
   try {
-    const attempt = await attemptRender(preflight.hardwareAcceleration);
-    logPath(preflight.hardwareAcceleration === 'prefer-hardware' ? '硬件优先（预检通过）' : '软件（预检已提前降级）');
+    const attempt = await attemptRender(initialPreference);
+    logPath(initialPreference === 'prefer-hardware' ? '硬件优先（预检通过）' : '软件（预检已提前降级）');
     return attempt;
   } catch (error) {
     throwIfAborted(signal);
@@ -361,11 +366,11 @@ async function executeBrowserRender(
     }
     if (recovered) {
       console.warn('[export] 输入解码运行期恢复成功，整片重试一次：', error);
-      const attempt = await attemptRender(preflight.hardwareAcceleration);
+      const attempt = await attemptRender(initialPreference);
       logPath('输入解码恢复后重试');
       return attempt;
     }
-    if (preflight.hardwareAcceleration === 'prefer-software' || !runtime?.shouldFallbackEncoder?.(error)) throw error;
+    if (initialPreference === 'prefer-software' || !runtime?.shouldFallbackEncoder?.(error)) throw error;
     // 只有明确的 VideoEncoder/编码器错误才值得整片软件重跑；解码、网络、
     // InputDisposedError、delayRender 失败用软件重跑只是把同一个失败慢放一遍。
     console.warn('[export] 硬件编码器运行期失败，降软件编码整片重试一次：', error);

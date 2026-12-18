@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
 import { loadTimelineView, saveTimelineView } from '../../persist/sessionPrefs';
 import {
   anchoredTimelineScrollLeft,
-  anchoredTimelineScrollLeftForFrame,
+  clampTimelineZoom,
   defaultTimelineZoom,
   fitTimelineZoom,
   scaleTimelineZoom,
+  timelinePlayheadAnchorX,
 } from '../../editor/timelineZoom';
 import {
   scrollLeftToCenterFrame,
@@ -106,6 +107,7 @@ export function useTimelineZoomController(options: TimelineZoomControllerOptions
   const viewByKeyRef = useRef<Record<string, Pick<ZoomViewState, 'zoom' | 'trackScale'>>>({});
   if (view.key) viewByKeyRef.current[view.key] = { zoom: view.zoom, trackScale: view.trackScale };
   const pendingAutoFitRef = useRef<string | null>(null);
+  const pendingAnchorRef = useRef<{ key: string; scrollLeft: number; zoom: number } | null>(null);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
@@ -116,6 +118,15 @@ export function useTimelineZoomController(options: TimelineZoomControllerOptions
     });
   }, [key]);
 
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    const element = scrollRef.current;
+    if (!anchor || !element || view.key !== key || anchor.key !== key || anchor.zoom !== zoom) return;
+    pendingAnchorRef.current = null;
+    // Apply synchronously after React commits the new timeline width.
+    element.scrollLeft = anchor.scrollLeft;
+  }, [key, scrollRef, view.key, zoom]);
+
   const applyCenteredScroll = useCallback((element: HTMLDivElement, nextZoom: number, frame: number) => {
     const nextScroll = scrollLeftToCenterFrame(
       Math.max(0, frame),
@@ -123,43 +134,43 @@ export function useTimelineZoomController(options: TimelineZoomControllerOptions
       PX_PER_FRAME * nextZoom,
       element.clientWidth,
     );
-    requestAnimationFrame(() => { element.scrollLeft = nextScroll; });
-  }, []);
+    pendingAnchorRef.current = { key, scrollLeft: nextScroll, zoom: nextZoom };
+  }, [key]);
 
   /** Change zoom while keeping the chosen anchor fixed on screen. */
   const commitZoom = useCallback((nextZoom: number, anchor: TimelineZoomAnchor = 'playhead') => {
     const element = scrollRef.current;
     const oldZoom = zoomRef.current;
-    if (nextZoom === oldZoom) return;
+    const target = clampTimelineZoom(nextZoom, TIME_LIMITS);
+    if (target === oldZoom) return;
     if (!element) {
-      setZoomValue(nextZoom);
+      setZoomValue(target);
       return;
     }
     const oldPx = PX_PER_FRAME * oldZoom;
-    const newPx = PX_PER_FRAME * nextZoom;
-    const nextScroll = anchor === 'playhead'
-      ? anchoredTimelineScrollLeftForFrame(
-        element.scrollLeft,
-        Math.max(0, playheadRef.current),
-        HEADER_W,
-        oldPx,
-        newPx,
-      )
-      : anchoredTimelineScrollLeft(
+    const newPx = PX_PER_FRAME * target;
+    let nextScroll: number;
+    if (anchor === 'playhead') {
+      const frame = Math.max(0, playheadRef.current);
+      const viewportX = timelinePlayheadAnchorX(frame, element.scrollLeft, element.clientWidth, HEADER_W, oldPx);
+      nextScroll = Math.max(0, HEADER_W + frame * newPx - viewportX);
+    } else {
+      nextScroll = anchoredTimelineScrollLeft(
         element.scrollLeft,
         anchor.pointerViewportX,
         HEADER_W,
         oldPx,
         newPx,
       );
-    setZoomValue(nextZoom);
-    requestAnimationFrame(() => { element.scrollLeft = nextScroll; });
-  }, [playheadRef, scrollRef, setZoomValue]);
+    }
+    pendingAnchorRef.current = totalFrames > 0 ? { key, scrollLeft: nextScroll, zoom: target } : null;
+    setZoomValue(target);
+  }, [key, playheadRef, scrollRef, setZoomValue, totalFrames]);
 
   const setZoom = useCallback<NumberSetter>((next) => {
     const oldZoom = zoomRef.current;
     const value = typeof next === 'function' ? next(oldZoom) : next;
-    commitZoom(Math.min(TIME_LIMITS.max, Math.max(TIME_LIMITS.min, value)), 'playhead');
+    commitZoom(value, 'playhead');
   }, [commitZoom]);
 
   const setTrackScale = useCallback<NumberSetter>((next) => {
