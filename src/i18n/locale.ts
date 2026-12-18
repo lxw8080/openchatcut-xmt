@@ -4,12 +4,13 @@
 //  — As long as the component that renders its output calls useT(), it will be recalculated when switching languages.
 // LLM interface (systemPrompt/tool ​​description/skill content) and persistent dynamic history tags do not enter i18n.
 import { useSyncExternalStore } from 'react';
-import { EN } from './dict/en';
-import EN_DATA from './dict/en/templates-data';
-import { ZH_DATA } from './dict/zh';
+import { ensureLocaleDict, localeDictReady, localeDicts } from './dictRegistry';
+
+export { ensureLocaleDict } from './dictRegistry';
 
 export type Locale = 'zh' | 'en';
 
+const ALL_LOCALES: readonly Locale[] = ['zh', 'en'];
 const STORAGE_KEY = 'cc.locale';
 
 function readInitial(): Locale {
@@ -21,7 +22,13 @@ function readInitial(): Locale {
 }
 
 let current: Locale = readInitial();
+let snapshotVersion = 0;
 const subscribers = new Set<() => void>();
+
+function notifySubscribers(): void {
+  snapshotVersion += 1;
+  subscribers.forEach((notify) => notify());
+}
 
 export function getLocale(): Locale {
   return current;
@@ -29,17 +36,29 @@ export function getLocale(): Locale {
 
 export function setLocale(next: Locale): void {
   if (next === current) return;
+  const alreadyLoaded = localeDictReady(next);
   current = next;
   try {
     localStorage.setItem(STORAGE_KEY, next);
   } catch { /* If the private mode cannot be saved, it will only affect this session */ }
-  document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
-  subscribers.forEach((notify) => notify());
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
+  }
+  notifySubscribers();
+  if (!alreadyLoaded) void ensureLocaleDict(next).then(notifySubscribers);
+}
+
+/** Warm the unselected locale dictionary once idle so switching is instant. */
+export function prefetchLocaleDicts(): void {
+  for (const locale of ALL_LOCALES) {
+    if (locale !== current) void ensureLocaleDict(locale);
+  }
 }
 
 /** t('Selected {n}', { n: 3 }) - The Chinese original text is the key; the placeholder {name} has the same name in both languages. */
 export function t(zh: string, params?: Record<string, string | number>): string {
-  const raw = current === 'en' ? (EN[zh] ?? zh) : zh;
+  const { ui, uiFallback } = localeDicts(current);
+  const raw = ui[zh] ?? uiFallback[zh] ?? zh;
   if (!params) return raw;
   return raw.replace(/\{(\w+)\}/g, (match, key: string) => (key in params ? String(params[key]) : match));
 }
@@ -48,7 +67,8 @@ export function t(zh: string, params?: Record<string, string | number>): string 
  * English key data (211 built-in items) zh state walking ZH_DATA; Chinese key data (self-made package) en state walking EN_DATA.
  * It is only used for display and does not change the data itself (the name is also a reference key). */
 export function tData(text: string): string {
-  return current === 'zh' ? (ZH_DATA[text] ?? text) : (EN_DATA[text] ?? text);
+  const { data, dataFallback } = localeDicts(current);
+  return data[text] ?? dataFallback[text] ?? text;
 }
 
 /** Get t in the component: subscribe to language switching, trigger rerendering of this component when switching. */
@@ -58,7 +78,7 @@ export function useT(): typeof t {
       subscribers.add(onChange);
       return () => subscribers.delete(onChange);
     },
-    () => current,
+    () => snapshotVersion,
   );
   return t;
 }

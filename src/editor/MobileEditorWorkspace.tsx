@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ExportDialog } from '../export/ExportDialog';
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../components/icons';
 import { InspectorPanel } from '../components/InspectorPanel';
 import { PreviewPanel } from '../components/PreviewPanel';
-import { DesignStylePanel } from '../components/settings/DesignStylePanel';
-import { ShortcutsDialog } from '../shortcuts/ShortcutsDialog';
-import { VersionHistory } from '../components/VersionHistory';
 import { LibraryPanel } from '../library/LibraryPanel';
+import {
+  DesignStylePanel,
+  ExportDialog,
+  ShortcutsDialog,
+  VersionHistory,
+} from './workspaceDialogs';
 import { invokeAction } from '../shortcuts/actionRegistry';
 import { useT } from '../i18n/locale';
 import { usePersistedState } from '../hooks/usePersistedState';
@@ -293,10 +295,12 @@ export function MobileEditorWorkspace(props: EditorWorkspaceViewProps) {
         <ReplaceClipDialog item={selectedItem} commands={commands} timeline={state} onClose={closeSheet} />
       )}
 
-      {props.exportDialog && <ExportDialog {...props.exportDialog} />}
-      {props.designStylePanel && <DesignStylePanel {...props.designStylePanel} />}
-      {props.versionHistory && <VersionHistory {...props.versionHistory} />}
-      {props.shortcutsDialog && <ShortcutsDialog {...props.shortcutsDialog} />}
+      <Suspense fallback={null}>
+        {props.exportDialog && <ExportDialog {...props.exportDialog} />}
+        {props.designStylePanel && <DesignStylePanel {...props.designStylePanel} />}
+        {props.versionHistory && <VersionHistory {...props.versionHistory} />}
+        {props.shortcutsDialog && <ShortcutsDialog {...props.shortcutsDialog} />}
+      </Suspense>
       <AppToastHost />
     </div>
   );

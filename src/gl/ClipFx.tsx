@@ -10,6 +10,7 @@ import type { SelectedPreviewFallbackReason, SelectedPreviewStatusListener } fro
 import type { AspectFit, TimelineItem } from '../editor/types';
 import { sourceFrameAt } from '../editor/sourceLimit';
 import { glEffects } from './clipEffects';
+import { createWaitScheduler } from './waitScheduler';
 
 // One video/image clip rendered through a builtin:fx-* single-input WebGL pass.
 // Mounts a hidden, frame-synced media
@@ -119,7 +120,7 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
     if (!canvas || active.length === 0) return;
     const handle = isRendering ? delayRender(`clip-fx ${active.map(({ def }) => def.id).join(',')}`) : null;
     let done = false;
-    let raf = 0;
+    const wait = createWaitScheduler(isRendering);
     const report = (phase: 'waiting' | 'ready' | 'fallback', fallbackReason?: SelectedPreviewFallbackReason) => {
       onPreviewStatus?.({
         kind: 'effect',
@@ -157,8 +158,8 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
       const mediaReady = decodedVideo
         ? stagedRenderKeyRef.current === renderKey
         : !!imageRef.current?.complete;
-      if (!mediaReady) { reportWaiting(); raf = requestAnimationFrame(tick); return; }
-      if (active.some(({ def }) => def.cube && !cubeSettled(def.cube))) { reportWaiting(); raf = requestAnimationFrame(tick); return; }
+      if (!mediaReady) { reportWaiting(); wait.schedule(tick); return; }
+      if (active.some(({ def }) => def.cube && !cubeSettled(def.cube))) { reportWaiting(); wait.schedule(tick); return; }
       try {
         const runtime = ensureRuntimeSlot(runtimeRef, () => createGlRuntime(canvas));
         const ctx = staging.getContext('2d');
@@ -189,7 +190,7 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
       finish();
     };
     tick();
-    return () => { cancelAnimationFrame(raf); finish(); };
+    return () => { wait.cancel(); finish(); };
   }, [active, definitionKey, fit, staging, item.id, item.kind, frame, fps, isRendering, renderKey, onPreviewStatus]);
 
   useEffect(() => () => {

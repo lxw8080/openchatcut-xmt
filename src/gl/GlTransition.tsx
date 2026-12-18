@@ -8,6 +8,7 @@ import { glPreviewFailureReason } from './previewAdapter';
 import type { SelectedPreviewFallbackReason, SelectedPreviewStatusListener } from './previewAdapter';
 import { GLSL_TRANSITIONS } from './transitions';
 import { glEffects } from './clipEffects';
+import { createWaitScheduler } from './waitScheduler';
 import type { AspectFit, GlslTransitionType, TimelineItem, TransitionDirection } from '../editor/types';
 import { backgroundFillAppearanceFor, backgroundFillFilter } from '../editor/backgroundFill';
 import { appearanceAt, clipGeometryAt, clipOpacityAt } from '../editor/clipFade';
@@ -207,7 +208,7 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
     const blockForExport = getRemotionEnvironment().isRendering;
     const handle = blockForExport ? delayRender(`gl-transition ${type} f${frame}`) : null;
     let done = false;
-    let raf = 0;
+    const wait = createWaitScheduler(blockForExport);
     const report = (phase: 'waiting' | 'ready' | 'fallback', fallbackReason?: SelectedPreviewFallbackReason) => {
       onReadyChange?.(phase === 'ready');
       if (!previewTargetId || !onPreviewStatus) return;
@@ -258,7 +259,7 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
         || activeEffects.some(({ def: effect }) => effect.cube && !cubeSettled(effect.cube))) {
         hideCanvas();
         reportWaiting();
-        raf = requestAnimationFrame(tick);
+        wait.schedule(tick);
         return;
       }
       try {
@@ -334,7 +335,7 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
     };
     tick();
     return () => {
-      cancelAnimationFrame(raf);
+      wait.cancel();
       finish();
     };
   }, [

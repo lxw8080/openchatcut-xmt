@@ -25,6 +25,7 @@ import {
   type CaptionTimelineClipboard,
 } from '../../captions/captionTimelineClipboard';
 import { newManualCaptions } from '../../captions/manualCaptions';
+import { createFrameCoalescer, type FrameCoalescer } from './frameCoalescer';
 import { useTimelineShortcuts } from './useTimelineShortcuts';
 import { useTimelinePointer } from './useTimelinePointer';
 import { usePlayheadPaint, type AudibleAudioItem } from './usePlayheadPaint';
@@ -475,7 +476,10 @@ export function useTimelineController({
       totalFrames: total,
     });
   };
+  const hoverFrames = useRef<FrameCoalescer<number> | null>(null);
+  hoverFrames.current ??= createFrameCoalescer<number>(requestAnimationFrame, cancelAnimationFrame);
   const clearHoverPreview = () => {
+    hoverFrames.current?.cancel();
     if (hoverPreviewFrameRef.current === null) return;
     hoverPreviewFrameRef.current = null;
     setHoverPreviewFrame(null);
@@ -484,18 +488,25 @@ export function useTimelineController({
   };
   const clearHoverPreviewRef = useRef(clearHoverPreview);
   clearHoverPreviewRef.current = clearHoverPreview;
-  const updateHoverPreview = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (playing || event.buttons !== 0 || drag || marquee || pickDrag) {
-      clearHoverPreview();
-      return;
-    }
-    const frame = frameAtClientX(event.clientX);
+  const applyHoverPreview = (clientX: number) => {
+    const frame = frameAtClientX(clientX);
     if (frame === hoverPreviewFrameRef.current) return;
     hoverPreviewFrameRef.current = frame;
     setHoverPreviewFrame(frame);
     setTimecodePreviewFrame(frame);
     onHoverPreviewFrameChange?.(frame);
   };
+  const updateHoverPreview = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (playing || event.buttons !== 0 || drag || marquee || pickDrag) {
+      clearHoverPreview();
+      return;
+    }
+    hoverFrames.current?.schedule(event.clientX, applyHoverPreview);
+  };
+  useEffect(() => {
+    const coalescer = hoverFrames.current;
+    return () => coalescer?.cancel();
+  }, []);
   useEffect(() => {
     if (playing || drag || marquee || pickDrag) clearHoverPreviewRef.current();
   }, [playing, drag, marquee, pickDrag]);

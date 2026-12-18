@@ -88,15 +88,17 @@ export default defineConfig(() => {
           chunkFileNames: 'editor-[hash].js',
           assetFileNames: 'editor[extname]',
           codeSplitting: {
+            // `includeDependenciesRecursively` 默认为 true，会让高优先级分片（如 remotion）
+            // 吞并共享依赖（react/react-dom），拖大入口加载；每个分组只包含自身模块。
             groups: [
-              { name: 'babel', test: /node_modules[\\/]@babel[\\/]standalone/, priority: 30 },
+              { name: 'babel', test: /node_modules[\\/]@babel[\\/]standalone/, priority: 30, includeDependenciesRecursively: false },
               { name: 'templates', test: /openchatcut-templates\.json/, priority: 25, includeDependenciesRecursively: false },
               // mediabunny 单独成片：xmt 侧的产物检查要能分清「@remotion/media 的 sink 工厂
               // 带着解码预检钩子」与「mediabunny 本体一个字节没动」（见 config/xmtDecoderProbe.ts）。
-              { name: 'mediabunny', test: /node_modules[\\/]mediabunny[\\/]/, priority: 21 },
-              { name: 'remotion', test: /node_modules[\\/](?:@remotion|remotion)[\\/]/, priority: 20 },
-              { name: 'anthropic', test: /node_modules[\\/]@anthropic-ai[\\/]sdk/, priority: 15 },
-              { name: 'react', test: /node_modules[\\/](?:react|react-dom)[\\/]/, priority: 10 },
+              { name: 'mediabunny', test: /node_modules[\\/]mediabunny[\\/]/, priority: 21, includeDependenciesRecursively: false },
+              { name: 'remotion', test: /node_modules[\\/](?:@remotion|remotion)[\\/]/, priority: 20, includeDependenciesRecursively: false },
+              { name: 'anthropic', test: /node_modules[\\/]@anthropic-ai[\\/]sdk/, priority: 15, includeDependenciesRecursively: false },
+              { name: 'react', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 10, includeDependenciesRecursively: false },
             ],
           },
         },

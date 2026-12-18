@@ -1,5 +1,4 @@
-import { Suspense, useEffect, useState } from 'react';
-import Editor from './Editor';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useT } from './i18n/locale';
 import { theme } from './theme';
 import type { ProjectDoc } from './editor/types';
@@ -7,6 +6,8 @@ import { xmtHost } from './xmt/host';
 import { annotateLayoutKeys } from './editor/mgLayoutGeometry';
 import { loadLayoutDefaults, loadLayoutOccupancy } from './xmt/mgLayoutDefaults';
 import { fetchXmtProject, renameXmtProject } from './xmt/projectBridge';
+
+const Editor = lazy(() => import('./Editor'));
 
 // xmt fork：没有自有 server/agent 后端，编辑器永远跑在 /editor/<job> 外壳里，
 // 工程从宿主契约加载、自动保存回宿主 API。上游的工程列表/Dashboard 已随 src/app 裁掉。

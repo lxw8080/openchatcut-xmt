@@ -6,6 +6,10 @@ import { TranscriptWindowRoot } from './media/TranscriptWindowRoot';
 import { loadProjectFonts } from './fonts/googleFonts';
 import { hydratePlugins } from './plugins/store';
 import { initSkins } from './skins';
+import { ensureLocaleDict, getLocale, prefetchLocaleDicts } from './i18n/locale';
+
+// Kick off active locale fetch first so it overlaps setup below.
+const localeReady = ensureLocaleDict(getLocale());
 
 // Inject skin variables and apply persistent skin before rendering to avoid flashing the default color in the first frame.
 initSkins();
@@ -26,9 +30,13 @@ const isTranscriptWindow = new URLSearchParams(window.location.search).has('tran
 const mountFlagWindow = window as typeof window & { __XMT_EDITOR_MOUNTED__?: boolean };
 if (!mountFlagWindow.__XMT_EDITOR_MOUNTED__) {
   mountFlagWindow.__XMT_EDITOR_MOUNTED__ = true;
-  createRoot(root).render(
-    <StrictMode>
-      {isTranscriptWindow ? <TranscriptWindowRoot /> : <App />}
-    </StrictMode>,
-  );
+  void localeReady.then(() => {
+    createRoot(root).render(
+      <StrictMode>
+        {isTranscriptWindow ? <TranscriptWindowRoot /> : <App />}
+      </StrictMode>,
+    );
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(prefetchLocaleDicts);
+    else setTimeout(prefetchLocaleDicts, 2_000);
+  });
 }
