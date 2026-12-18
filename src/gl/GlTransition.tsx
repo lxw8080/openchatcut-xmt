@@ -15,11 +15,11 @@ import type { AspectFit, GlslTransitionType, TimelineItem, TransitionDirection }
 import {
   BACKGROUND_FILL_DOWNSAMPLE,
   backgroundFillAppearanceFor,
-  backgroundFillFilter,
   downsampledBackgroundFillAppearance,
   downsampledBackgroundFillSize,
   isBackgroundFillOccluded,
 } from '../editor/backgroundFill';
+import { drawBlurredCoverToCanvas } from '../editor/backgroundFillCanvas';
 import { appearanceAt, clipGeometryAt, clipOpacityAt } from '../editor/clipFade';
 import { flexCropRect, hasFlexCrop } from '../editor/flexCrop';
 import { offthreadTrimBefore, offthreadVideoTransparent, useRuntimeVideoDecoder, type ServerVideoDecoder } from '../editor/serverVideoDecoder';
@@ -122,7 +122,7 @@ function drawMediaFrame(
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, width, height);
   }
-  if ((backgroundFill || opaqueBackdrop) && !occluded) {
+  if ((backgroundFill || opaqueBackdrop) && !occluded && srcDims.width > 0 && srcDims.height > 0) {
     const backing = downsampledBackgroundFillAppearance(
       backgroundFillAppearanceFor(item, width, height),
       BACKGROUND_FILL_DOWNSAMPLE,
@@ -131,18 +131,11 @@ function drawMediaFrame(
     const scratch = getGlBlurScratchCanvas(small.width, small.height);
     const scratchCtx = scratch?.getContext('2d');
     if (scratch && scratchCtx) {
-      scratchCtx.save();
-      scratchCtx.clearRect(0, 0, small.width, small.height);
-      scratchCtx.filter = backgroundFillFilter(backing, item.filters);
-      drawPlaced(scratchCtx, el, 'cover', backing.overscanScale);
-      scratchCtx.restore();
+      drawBlurredCoverToCanvas(scratchCtx, el, srcDims.width, srcDims.height, backing, item.filters);
       ctx.drawImage(scratch, 0, 0, width, height);
     } else {
       const fullBacking = backgroundFillAppearanceFor(item, width, height);
-      ctx.save();
-      ctx.filter = backgroundFillFilter(fullBacking, item.filters);
-      drawPlaced(ctx, el, 'cover', fullBacking.overscanScale);
-      ctx.restore();
+      drawBlurredCoverToCanvas(ctx, el, srcDims.width, srcDims.height, fullBacking, item.filters);
     }
   }
   // Primary photos retain an opaque bed through their foreground fade. For

@@ -173,6 +173,8 @@ function VisualMediaSlot({
 }) {
   const localFrame = useCurrentFrame() + frameOffset;
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawArgsRef = useRef({ item, canvasW, canvasH });
+  drawArgsRef.current = { item, canvasW, canvasH };
   const hasGlEffect = !!firstGlEffect(item);
   const foregroundFit: AspectFit = fillBackground ? 'contain' : fit;
   const occluded = fillBackground && !opaqueBackdrop && isBackgroundFillOccluded({
@@ -191,8 +193,9 @@ function VisualMediaSlot({
   const handleVideoFrame = useCallback((frameSource: CanvasImageSource) => {
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
-    drawDownsampledBackgroundFill(canvas, frameSource, item, canvasW, canvasH);
-  }, [item, canvasW, canvasH]);
+    const current = drawArgsRef.current;
+    drawDownsampledBackgroundFill(canvas, frameSource, current.item, current.canvasW, current.canvasH);
+  }, []);
   return (
     <>
       {needsBackground && (shareForegroundFrame

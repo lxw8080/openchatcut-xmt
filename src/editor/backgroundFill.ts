@@ -209,6 +209,7 @@ export function isBackgroundFillOccluded({
   if (opaqueBackdrop || hasGlEffect || canvasW <= 0 || canvasH <= 0) return false;
   if (!sourceWidth || !sourceHeight || sourceWidth <= 0 || sourceHeight <= 0) return false;
   if (item.kind !== 'video' && item.kind !== 'image') return false;
+  if ((item.filters?.blur ?? 0) > 0) return false;
   if (clipOpacityAt(item, localFrame) < 0.999) return false;
   const geometry = clipGeometryAt(item, localFrame);
   if (geometry.borderRadius > 0) return false;

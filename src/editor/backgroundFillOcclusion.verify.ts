@@ -6,6 +6,7 @@ import {
   downsampledBackgroundFillSize,
   isBackgroundFillOccluded,
 } from './backgroundFill';
+import { drawBlurredCoverToCanvas, supportsCanvas2dFilter } from './backgroundFillCanvas';
 import type { TimelineItem } from './types';
 
 function makeVideo(overrides: Partial<TimelineItem> = {}): TimelineItem {
@@ -81,10 +82,52 @@ assert.equal(isBackgroundFillOccluded({
   item: makeVideo(), fit: 'contain', canvasW: 1080, canvasH: 1920,
   localFrame: 10, sourceWidth: 1080, sourceHeight: 1920, hasGlEffect: true,
 }), false);
+assert.equal(isBackgroundFillOccluded({
+  item: makeVideo({ filters: { blur: 4 } }), fit: 'contain', canvasW: 1080, canvasH: 1920,
+  localFrame: 10, sourceWidth: 1080, sourceHeight: 1920,
+}), false, 'foreground blur bleeds transparent edges and must not cull background');
 
 // 5. Downsampled 1/4 blur math matches full-res kernel proportionally.
 const full = backgroundFillAppearance(1080, 1920, 50);
 const small = downsampledBackgroundFillAppearance(full, BACKGROUND_FILL_DOWNSAMPLE);
 assert.equal(small.blurPx, Math.round((full.blurPx / 4) * 100) / 100);
 assert.deepEqual(downsampledBackgroundFillSize(1080, 1920), { width: 270, height: 480 });
-console.log('backgroundFillOcclusion.verify: OK (occlusion culling + 1/4 downsample geometry)');
+
+// 6. Canvas2D filter detection + Safari <= 17 no-filter fallback dims and draws without throwing.
+const modernProto = { filter: 'none' };
+const modernCtx = Object.assign(Object.create(modernProto), {
+  canvas: { width: 270, height: 480 },
+  draws: 0,
+  fills: [] as string[],
+  save() {},
+  restore() {},
+  clearRect() {},
+  drawImage() { this.draws += 1; },
+  fillRect() { this.fills.push(String(this.fillStyle)); },
+});
+assert.equal(supportsCanvas2dFilter(modernCtx as unknown as CanvasRenderingContext2D), true);
+drawBlurredCoverToCanvas(modernCtx as unknown as CanvasRenderingContext2D, {} as CanvasImageSource, 1920, 1080, small);
+assert.equal(modernCtx.draws, 1);
+assert.equal(modernCtx.fills.length, 0);
+
+const legacyProto = {};
+const legacyCtx = Object.assign(Object.create(legacyProto), {
+  canvas: { width: 270, height: 480 },
+  draws: 0,
+  fills: [] as string[],
+  fillStyle: '',
+  imageSmoothingEnabled: false,
+  imageSmoothingQuality: 'low',
+  save() {},
+  restore() {},
+  clearRect() {},
+  drawImage() { this.draws += 1; },
+  fillRect() { this.fills.push(String(this.fillStyle)); },
+});
+assert.equal(supportsCanvas2dFilter(legacyCtx as unknown as CanvasRenderingContext2D), false);
+drawBlurredCoverToCanvas(legacyCtx as unknown as CanvasRenderingContext2D, {} as CanvasImageSource, 1920, 1080, small);
+assert.equal(legacyCtx.draws, 1);
+assert.equal(legacyCtx.fills.length, 1);
+assert.match(legacyCtx.fills[0]!, /^rgba\(0, 0, 0, 0\.28/);
+
+console.log('backgroundFillOcclusion.verify: OK (occlusion culling + 1/4 downsample geometry + Safari fallback)');

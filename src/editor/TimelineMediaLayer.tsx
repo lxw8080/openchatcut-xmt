@@ -20,6 +20,7 @@ import {
   downsampledBackgroundFillAppearance,
   downsampledBackgroundFillSize,
 } from './backgroundFill';
+import { drawBlurredCoverToCanvas } from './backgroundFillCanvas';
 import { appearanceAt } from './clipFade';
 import { zoomAt } from './zoom';
 import { clipFadeFactor, clipOpacityAt } from './clipFade';
@@ -312,20 +313,11 @@ export function drawDownsampledBackgroundFill(
           ? source.height
           : 0;
   if (!sw || !sh) return;
-  const bw = canvas.width;
-  const bh = canvas.height;
   const appearance = downsampledBackgroundFillAppearance(
     backgroundFillAppearanceFor(item, canvasW, canvasH),
     BACKGROUND_FILL_DOWNSAMPLE,
   );
-  const coverScale = Math.max(bw / sw, bh / sh) * appearance.overscanScale;
-  const dw = sw * coverScale;
-  const dh = sh * coverScale;
-  ctx.save();
-  ctx.clearRect(0, 0, bw, bh);
-  ctx.filter = backgroundFillFilter(appearance, item.filters);
-  ctx.drawImage(source, (bw - dw) / 2, (bh - dh) / 2, dw, dh);
-  ctx.restore();
+  drawBlurredCoverToCanvas(ctx, source, sw, sh, appearance, item.filters);
 }
 
 export function SharedBackgroundFillCanvas({ canvasRef, item, frameOffset, canvasW, canvasH, opaqueBackdrop = false }: {
@@ -357,8 +349,6 @@ export function BackgroundFillLayer({ item, frameOffset, canvasW, canvasH, brows
   opaqueBackdrop?: boolean;
 }) {
   const appearance = backgroundFillAppearanceFor(item, canvasW, canvasH);
-  const downsampled = downsampledBackgroundFillAppearance(appearance, BACKGROUND_FILL_DOWNSAMPLE);
-  const { width: bgW, height: bgH } = downsampledBackgroundFillSize(canvasW, canvasH, BACKGROUND_FILL_DOWNSAMPLE);
   const frame = useCurrentFrame() + frameOffset;
   const opacity = opaqueBackdrop ? 1 : clipOpacityAt(item, frame);
   const trimBefore = sourceFrameAt(item, frameOffset);
@@ -367,32 +357,21 @@ export function BackgroundFillLayer({ item, frameOffset, canvasW, canvasH, brows
     width: '100%',
     height: '100%',
     objectFit: 'cover',
-    transform: `scale(${downsampled.overscanScale})`,
-    filter: backgroundFillFilter(downsampled, filters),
+    transform: `scale(${appearance.overscanScale})`,
+    filter: backgroundFillFilter(appearance, filters),
   };
   const effect = firstGlEffect(item);
   return (
     <AbsoluteFill aria-hidden style={{ opacity, background: opaqueBackdrop ? '#000' : undefined,
       overflow: 'hidden', pointerEvents: 'none' }}>
-      <div style={{
-        position: 'absolute',
-        left: 0,
-        top: 0,
-        width: bgW,
-        height: bgH,
-        overflow: 'hidden',
-        transform: `scale(${canvasW / bgW}, ${canvasH / bgH})`,
-        transformOrigin: '0 0',
-      }}>
-        {effect
-          ? <AbsoluteFill style={style}>
-              <ClipFx item={item} fit="cover" width={bgW} height={bgH} frameOffset={frameOffset} />
-            </AbsoluteFill>
-          : item.kind === 'image'
-            ? <Img src={item.src!} style={style} />
-            : <RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
-                playbackRate={item.playbackRate ?? 1} volume={0} muted style={style} />}
-      </div>
+      {effect
+        ? <AbsoluteFill style={style}>
+            <ClipFx item={item} fit="cover" width={canvasW} height={canvasH} frameOffset={frameOffset} />
+          </AbsoluteFill>
+        : item.kind === 'image'
+          ? <Img src={item.src!} style={style} />
+          : <RuntimeVideo browserRenderer={browserRenderer} src={item.src!} trimBefore={trimBefore}
+              playbackRate={item.playbackRate ?? 1} volume={0} muted style={style} />}
     </AbsoluteFill>
   );
 }

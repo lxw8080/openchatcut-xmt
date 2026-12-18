@@ -74,4 +74,110 @@ assert.equal(fetchCounts.size, 6, 'duplicate asset references must be deduplicat
 assert.equal(fetchCounts.get('/library/api/assets/102/stream'), 2, 'transient Load failed must retry once and succeed');
 assert.equal(fetchCounts.get('/library/api/assets/100/stream'), 1);
 
-console.log('browserDecoderProbe.verify: OK (exact seek, missing frame, cancellation, timeout, late sample cleanup, UrlSource Load failed retry, preflight throttling)');
+// Validate xmtOpenExportSource single-stream handoff, immediate dispose on hardware timeout, and shouldVerifySeeks skip.
+const openBlockStart = adaptedMedia.indexOf('let xmtProbeHandoff = null;');
+const openBlockEnd = adaptedMedia.indexOf('if (typeof globalThis !== "undefined") {', openBlockStart);
+assert.ok(openBlockStart > 0 && openBlockEnd > openBlockStart, 'missing xmtOpenExportSource block');
+const openBlockJs = (await transform(adaptedMedia.slice(openBlockStart, openBlockEnd), { loader: 'js' })).code;
+let createdInputs = 0;
+let aliveInputs = 0;
+let maxConcurrentAliveInputs = 0;
+const seekCalls: number[] = [];
+let failFirstHardware = false;
+class FakeUrlSource { constructor(public src: string, public opts: unknown) {} }
+class FakeInput {
+  disposed = false;
+  constructor() {
+    createdInputs += 1;
+    aliveInputs += 1;
+    maxConcurrentAliveInputs = Math.max(maxConcurrentAliveInputs, aliveInputs);
+  }
+  async getPrimaryVideoTrack() { return { id: 'v1' }; }
+  async getFirstTimestamp() { return 0; }
+  async getPrimaryAudioTrack() { return null; }
+  dispose() {
+    if (!this.disposed) {
+      this.disposed = true;
+      aliveInputs -= 1;
+    }
+  }
+}
+class FakeVideoSampleSink {
+  constructor(public track: unknown, public candidate: { hardwareAcceleration?: string }) {}
+  async *samples() {
+    if (failFirstHardware && this.candidate?.hardwareAcceleration === 'prefer-hardware') {
+      failFirstHardware = false;
+      throw new Error('hardware decode stalled');
+    }
+    yield { close() {} };
+  }
+  async getSample(t: number) {
+    seekCalls.push(t);
+    return { close() {} };
+  }
+}
+let selectedMode = 'hardware';
+const handoffWindow = {
+  __XMT_EXPORTING__: true,
+  __XMT_EXPORT_ACCELERATION__: {
+    hasDecoderRoute: () => false,
+    selectDecoder: async ({ probe }: { probe: (c: { hardwareAcceleration: string }, s: AbortSignal) => Promise<unknown> }) => {
+      try {
+        await probe({ hardwareAcceleration: 'prefer-hardware' }, new AbortController().signal);
+        selectedMode = 'hardware';
+        return { hardwareAcceleration: 'prefer-hardware' };
+      } catch {
+        assert.equal(aliveInputs, 0, 'failed hardware probe must dispose its Input BEFORE software probe starts');
+        await probe({ hardwareAcceleration: 'prefer-software' }, new AbortController().signal);
+        selectedMode = 'software';
+        return { hardwareAcceleration: 'prefer-software' };
+      }
+    },
+  },
+};
+const evalOpenSource = runInNewContext(
+  `${openBlockJs}\nxmtOpenExportSource`,
+  {
+    window: handoffWindow,
+    AbortController,
+    performance,
+    console,
+    ALL_FORMATS2: [],
+    UrlSource2: FakeUrlSource,
+    Input2: FakeInput,
+    VideoSampleSink: FakeVideoSampleSink,
+    AudioSampleSink: class {},
+    makeSinks: () => { throw new Error('makeSinks must not be called when handoff succeeds'); },
+    getRetryDelay: () => null,
+    verifyExportVideoSeek,
+  },
+) as (src: string, signal?: AbortSignal, opts?: unknown) => Promise<{ seeksVerified: boolean }>;
+
+// Happy path: 1 Input opened total for 16-frame probe + 2 cut-point seeks, 0 leaked after return.
+const res1 = await evalOpenSource('/library/api/assets/1/stream?fp=v1', new AbortController().signal, {
+  seekTimes: [4.5, 12.25],
+  checkAudio: false,
+  shouldVerifySeeks: () => selectedMode === 'hardware',
+});
+assert.equal(res1.seeksVerified, true);
+assert.equal(createdInputs, 1, 'hardware happy path must open only ONE Input');
+assert.deepEqual(seekCalls, [4.5, 12.25]);
+assert.equal(aliveInputs, 0, 'handoff Input must be disposed on exit');
+
+// Software fallback path: failed hardware Input disposed before software Input opens, and raw seeks skipped when shouldVerifySeeks returns false.
+createdInputs = 0;
+maxConcurrentAliveInputs = 0;
+seekCalls.length = 0;
+failFirstHardware = true;
+const res2 = await evalOpenSource('/library/api/assets/2/stream?fp=v1', new AbortController().signal, {
+  seekTimes: [18.0, 42.0],
+  checkAudio: false,
+  shouldVerifySeeks: () => selectedMode === 'hardware',
+});
+assert.equal(res2.seeksVerified, false, 'seeks must be deferred until after device.prepare transcode');
+assert.equal(createdInputs, 2);
+assert.equal(maxConcurrentAliveInputs, 1, 'two Inputs must never stay alive concurrently across candidates');
+assert.deepEqual(seekCalls, []);
+assert.equal(aliveInputs, 0);
+
+console.log('browserDecoderProbe.verify: OK (exact seek, missing frame, cancellation, timeout, late sample cleanup, UrlSource Load failed retry, preflight throttling, single-stream handoff & dispose)');
