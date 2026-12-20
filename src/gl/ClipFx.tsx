@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AbsoluteFill, Img, OffthreadVideo, continueRender, delayRender, getRemotionEnvironment, useCurrentFrame, useVideoConfig } from 'remotion';
+import { AbsoluteFill, Img, OffthreadVideo, useDelayRender, useRemotionEnvironment, useCurrentFrame, useVideoConfig } from 'remotion';
 import { Video as MediaVideo } from '@remotion/media';
 import { NonBlockingVideoBuffer } from '../media/NonBlockingVideoBuffer';
 import { createGlRuntime, type GlRuntime } from './runtime';
@@ -67,7 +67,8 @@ function drawFit(ctx: CanvasRenderingContext2D, source: CanvasImageSource, fit: 
 export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewStatus }: ClipFxProps) {
   const frame = useCurrentFrame() + frameOffset;
   const { fps } = useVideoConfig();
-  const isRendering = getRemotionEnvironment().isRendering;
+  const isRendering = useRemotionEnvironment().isRendering;
+  const { delayRender, continueRender } = useDelayRender();
   const videoDecoder = useRuntimeVideoDecoder(false, item.src);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sourceLayerRef = useRef<HTMLDivElement | null>(null);
@@ -208,7 +209,7 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
     };
     tick();
     return () => { wait.cancel(); finish(); };
-  }, [active, definitionKey, fit, staging, item.id, item.kind, frame, fps, isRendering, renderKey, onPreviewStatus]);
+  }, [active, definitionKey, fit, staging, item.id, item.kind, frame, fps, isRendering, delayRender, continueRender, renderKey, onPreviewStatus]);
 
   useEffect(() => () => {
     disposeRuntimeSlot(runtimeRef);

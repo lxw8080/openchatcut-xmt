@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AbsoluteFill, Img, OffthreadVideo, Video, continueRender, delayRender, getRemotionEnvironment, useCurrentFrame, useVideoConfig } from 'remotion';
+import { AbsoluteFill, Img, OffthreadVideo, Video, useDelayRender, useRemotionEnvironment, useCurrentFrame, useVideoConfig } from 'remotion';
 import { Video as MediaVideo } from '@remotion/media';
 import { createGlRuntime, type GlRuntime } from './runtime';
 import { cubeSettled, ensureCube } from './fx/cube';
@@ -203,7 +203,9 @@ function MediaSource({ item, trim, fit, elRef, decoder, onVideoFrame }: {
 export function GlTransition({ type, direction, L, windowStart, outgoing, incoming, trimOut, trimIn, width, height, fit, outgoingBackgroundFill = false, incomingBackgroundFill = false, outgoingOpaqueBackdrop = false, incomingOpaqueBackdrop = false, customFrag, customUniforms, previewTargetId, onPreviewStatus, onReadyChange }: GlTransitionProps) {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const rendering = getRemotionEnvironment().isRendering;
+  // Web exports share the Player page. Only the React context identifies the render and its delay handles.
+  const rendering = useRemotionEnvironment().isRendering;
+  const { delayRender, continueRender } = useDelayRender();
   const outgoingRuntimeDecoder = useRuntimeVideoDecoder(false, outgoing.src);
   const incomingRuntimeDecoder = useRuntimeVideoDecoder(false, incoming.src);
   const outgoingDecoder = rendering ? outgoingRuntimeDecoder : null;
@@ -412,7 +414,7 @@ export function GlTransition({ type, direction, L, windowStart, outgoing, incomi
   }, [
     definitionKey, def, direction, fit, fps, frame, height, incoming, incomingBackgroundFill, inCapturedRef, incomingOpaqueBackdrop,
     incomingEffects, L, onPreviewStatus, onReadyChange, outCapturedRef, outgoing, outgoingBackgroundFill, outgoingOpaqueBackdrop, outgoingEffects,
-    previewTargetId, rendering, staging, type, width, windowStart,
+    previewTargetId, rendering, delayRender, continueRender, staging, type, width, windowStart,
   ]);
 
   useEffect(() => () => {
