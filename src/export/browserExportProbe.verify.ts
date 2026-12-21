@@ -85,4 +85,19 @@ await transform(adapted, { loader: 'js', format: 'esm' });
 assert.equal(adapted.split('withBrowserOutputStorage(async () =>').length - 1, 3);
 assert.equal(adapted.split('__XMT_EXPORT_RENDER_PHASE__').length - 1, 8);
 assert.throws(() => adaptBrowserExportStorage(adapted), /drift/);
+// Exercise the actual adapter output. A tab switch can happen after requestPaint
+// but before Chrome dispatches paint; the DOM composer must be able to take over.
+const paintBody = adapted.slice(adapted.indexOf('var waitForPaint ='), adapted.indexOf('var drawWithHtmlInCanvas ='));
+const page = Object.assign(new EventTarget(), { hidden: false });
+const waitForPaint = new Function('document', paintBody + '\nreturn waitForPaint;')(page);
+const surface = Object.assign(new EventTarget(), { requestPaint() {} });
+const waitingPaint = waitForPaint(surface);
+page.hidden = true;
+page.dispatchEvent(new Event('visibilitychange'));
+await assert.rejects(waitingPaint, /Native paint unavailable/);
+await assert.rejects(waitForPaint(surface), /Native paint unavailable/);
+page.hidden = false;
+const nextPaint = waitForPaint(surface);
+surface.dispatchEvent(new Event('paint'));
+await nextPaint;
 console.log('browserExportProbe.verify: OK (deadlines, cancellation, optional hint, capability errors, upstream storage adapter)');

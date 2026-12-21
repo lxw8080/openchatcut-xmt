@@ -1,3 +1,4 @@
+import { adaptDrawableCanvas } from './xmtDrawableCanvas';
 import type { Plugin } from 'vite';
 import { fileURLToPath } from 'node:url';
 
@@ -9,6 +10,7 @@ export function adaptBrowserExportStorage(code: string): string {
     if (code.split(before).length !== 2) throw new Error(`web-renderer storage adapter drift: ${before}`);
     code = code.replace(before, after);
   };
+  adaptDrawableCanvas(replaceOnce);
   replaceOnce('const canUseWebFs = await canUseWebFsWriter();',
     'const canUseWebFs = options.outputTarget === "arraybuffer" ? false : await canUseWebFsWriter();');
   replaceOnce('const canUse = fileHandle.createWritable !== undefined;',
