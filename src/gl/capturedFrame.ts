@@ -1,3 +1,4 @@
+import { notifyCapturedFrame } from './waitScheduler';
 import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
 
 // A render's decoded GL input frame, copied out of the decoder's onVideoFrame
@@ -71,6 +72,7 @@ export function useCapturedFrame(frame: number): CapturedFrameInput {
     const canvas = capturedRef.current?.canvas ?? document.createElement('canvas');
     copyFrame(canvas, source);
     capturedRef.current = { canvas, frame: targetFrameRef.current };
+    notifyCapturedFrame();
   }, []);
   return { capturedRef, onVideoFrame };
 }

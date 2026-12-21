@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { AbsoluteFill, cancelRender, continueRender, delayRender } from 'remotion';
+import { AbsoluteFill, useDelayRender } from 'remotion';
 import { loadTimelineFonts } from '../fonts/projectFonts';
 import { prepareTemplate } from '../template-host';
 import type { TimelineState } from './types';
@@ -25,22 +25,33 @@ function prepareTimelineTemplates(state: TimelineState): Promise<void> {
 
 export function TimelineReadinessGate({ state, dependencies = [], children }: TimelineReadinessGateProps) {
   const [readinessStates] = useState(() => [state, ...dependencies]);
+  // Browser renders have a private scope. Holding window.delayRender would
+  // encode empty frames while templates load and even encode the error UI.
+  const { delayRender, continueRender, cancelRender } = useDelayRender();
   const [handle] = useState(() => delayRender('Preparing project fonts and templates'));
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const released = useRef(false);
+  useEffect(() => {
+    // Wait for the children to commit and register their own media handles.
+    if (ready && !released.current) {
+      released.current = true;
+      continueRender(handle);
+    }
+  }, [ready, continueRender, handle]);
   useEffect(() => {
     let active = true;
-    let continued = false;
     const release = () => {
-      if (continued) return;
-      continued = true;
+      if (released.current) return;
+      released.current = true;
       continueRender(handle);
     };
     const fail = (reason: unknown) => {
-      if (continued) return;
-      continued = true;
+      if (!active) return;
       const readinessError = reason instanceof Error ? reason : new Error(String(reason));
-      if (active) setError(readinessError.message);
+      setError(readinessError.message);
+      if (released.current) return;
+      released.current = true;
       try {
         cancelRender(readinessError);
       } catch {
@@ -50,7 +61,7 @@ export function TimelineReadinessGate({ state, dependencies = [], children }: Ti
     Promise.resolve()
       .then(() => Promise.all(readinessStates.flatMap((entry) => [loadTimelineFonts(entry), prepareTimelineTemplates(entry)])))
       .then(
-      () => { if (active) setReady(true); release(); },
+      () => { if (active) setReady(true); },
       (reason: unknown) => fail(reason),
     );
     return () => { active = false; release(); };

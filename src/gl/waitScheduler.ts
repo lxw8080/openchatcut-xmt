@@ -34,6 +34,12 @@ export interface WaitScheduler {
 // that clock when Chrome suspends rAF, including a frame queued before hiding.
 const pendingRenderChecks = new Set<() => void>();
 
+// Notify only after copying the borrowed frame and leaving the decoder
+// callback. The GL check itself verifies the frame key and both inputs.
+export function notifyCapturedFrame() {
+  if (pendingRenderChecks.size) queueMicrotask(pollHiddenRenderChecks);
+}
+
 export function pollHiddenRenderChecks() {
   // A check can enqueue its successor. Run it only on the next tick.
   for (const check of [...pendingRenderChecks]) {

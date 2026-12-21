@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createWaitScheduler, pollHiddenRenderChecks, type WaitTimers } from './waitScheduler';
+import { createWaitScheduler, notifyCapturedFrame, pollHiddenRenderChecks, type WaitTimers } from './waitScheduler';
 
 const frames = new Map<number, () => void>();
 let id = 0;
@@ -42,3 +42,16 @@ assert.deepEqual(calls, ['fx', 'transition', 'ready', 'foreground']);
 preview.cancel();
 assert.equal(frames.size, 0);
 console.log('waitScheduler: hidden GL checks, preview isolation, cancellation and foreground resume passed');
+
+fx.schedule(() => calls.push('captured'));
+notifyCapturedFrame();
+notifyCapturedFrame();
+assert.equal(frames.size, 1, 'must leave decoder callback before touching GL');
+await Promise.resolve();
+assert.equal(frames.size, 0);
+assert.equal(calls.filter((s) => s === 'captured').length, 1);
+transition.schedule(() => calls.push('stale'));
+notifyCapturedFrame();
+transition.cancel();
+await Promise.resolve();
+assert.equal(calls.includes('stale'), false);

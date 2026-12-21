@@ -12,7 +12,7 @@ import type { AspectFit, TimelineItem } from '../editor/types';
 import { sourceFrameAt } from '../editor/sourceLimit';
 import { offthreadTrimBefore, offthreadVideoTransparent, useRuntimeVideoDecoder } from '../editor/serverVideoDecoder';
 import { glEffects } from './clipEffects';
-import { createWaitScheduler } from './waitScheduler';
+import { createWaitScheduler, notifyCapturedFrame } from './waitScheduler';
 
 // One video/image clip rendered through a builtin:fx-* single-input WebGL pass.
 // Mounts a hidden, frame-synced media
@@ -102,6 +102,7 @@ export function ClipFx({ item, fit, width, height, frameOffset = 0, onPreviewSta
       if (!ctx) return;
       drawFit(ctx, source, fit);
       stagedRenderKeyRef.current = renderKey;
+      notifyCapturedFrame();
     },
     [fit, renderKey, staging],
   );

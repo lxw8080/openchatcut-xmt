@@ -16,8 +16,9 @@ const DEFAULT_CAPABILITY_BITRATE_BPS = 12_000_000;
 /** xmt 导出加速运行时的最小接口（宿主 editor-export-acceleration.js 提供）。 */
 interface ExportAccelerationRuntime {
   observeProgress?: (listener: (event: BrowserExportEvent) => void) => () => void;
-  selectEncoder?: (input: { codec: string; width: number; height: number; bitrate?: number | 'high'; fps: number; signal?: AbortSignal }) =>
-    Promise<{ hardwareAcceleration: 'prefer-hardware' | 'prefer-software' | 'no-preference'; reason?: string }>;
+  selectEncoder?: (input: { codec: string; width: number; height: number; bitrate?: number | 'high'; fps: number; signal?: AbortSignal; encoderOverrides: true }) =>
+    Promise<{ hardwareAcceleration: 'prefer-hardware' | 'prefer-software' | 'no-preference'; reason?: string;
+      encoderOverrides?: { fullCodecString: string; bitrateMode: 'variable' | 'constant' } }>;
   beginAttempt?: (input: { codec: string; width: number; height: number; fps: number; bitrate?: number | 'high'; hardwareAcceleration: string; outputTarget: string }) => unknown;
   noteProgress?: (token: unknown, progress: RenderMediaOnWebProgress) => void;
   markPrepared?: (token: unknown) => void;
@@ -272,7 +273,7 @@ async function executeBrowserRender(
   const preflight = oversizeForHardware
     ? { hardwareAcceleration: 'prefer-software' as const, reason: '导出尺寸超过 4096px 硬件 H.264 上限，改走软件编码' }
     : await (runtime?.selectEncoder?.({
-        codec, width, height, bitrate: config.videoBitrate, fps: state.fps, signal,
+        codec, width, height, bitrate: config.videoBitrate, fps: state.fps, signal, encoderOverrides: true,
       }) ?? Promise.resolve({ hardwareAcceleration: 'prefer-hardware' as const, reason: '未加载编码预检运行时' }));
   const initialPreference = preflight.hardwareAcceleration;
   const initialReason = preflight.reason ?? '';
@@ -325,6 +326,8 @@ async function executeBrowserRender(
           runtime?.noteProgress?.(attemptToken, progress);
         },
         hardwareAcceleration,
+        ...(hardwareAcceleration === 'prefer-hardware' && 'encoderOverrides' in preflight
+          ? { xmtEncoder: preflight.encoderOverrides } : {}),
         pageResponsiveness: 'low',
         // OPFS 由加速运行时接管（内存 arraybuffer 在长片上会顶爆堆）。
         outputTarget: null,

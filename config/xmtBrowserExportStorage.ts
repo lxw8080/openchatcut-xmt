@@ -37,6 +37,19 @@ export function adaptBrowserExportStorage(code: string): string {
     'pendingResolvers.push(resolve);',
     'if (disposed) setTimeout(resolve, intervalMs); else pendingResolvers.push(resolve);',
   );
+  // A completed decoder can release the last handle between two screen
+  // refreshes. Wake the poll, never resolve the render directly: another
+  // effect can take a handle in the same turn. Keep worker and rAF fallbacks.
+  replaceOnce(
+    'const delayRenderScope = {\n    remotion_renderReady: true,',
+    `let ready = true;
+  const delayRenderScope = {
+    get remotion_renderReady() { return ready; },
+    set remotion_renderReady(value) {
+      ready = value;
+      if (value) this.notifyReady?.();
+    },`,
+  );
   // The worker must also advance GL readiness, not just poll delayRender.
   // Cancel losing rAF callbacks so a long hidden export cannot accumulate them.
   replaceOnce(
@@ -47,15 +60,26 @@ export function adaptBrowserExportStorage(code: string): string {
     backgroundSafeTick.then(check);`,
     `let frame;
     const rafTick = new Promise((res) => {
+      if (keepalive) scope.notifyReady = res;
       frame = requestAnimationFrame(() => res());
     });
     const backgroundSafeTick = keepalive ? Promise.race([rafTick, keepalive.waitForTick()]) : rafTick;
     backgroundSafeTick.then(() => {
+      if (keepalive) delete scope.notifyReady;
       cancelAnimationFrame(frame);
       if (keepalive && document.hidden && !signal?.aborted) pollHiddenRenderChecks();
       check();
     }).catch(reject);`,
   );
+  // Keep profile negotiation local to the queued render. Remotion forwards
+  // options to internalRenderMediaOnWeb; Mediabunny consumes both fields.
+  replaceOnce('  hardwareAcceleration,\n  keyframeIntervalInSeconds,',
+    '  hardwareAcceleration,\n  xmtEncoder,\n  keyframeIntervalInSeconds,');
+  replaceOnce('          hardwareAcceleration,\n          latencyMode: "quality",',
+    `          hardwareAcceleration,
+          fullCodecString: xmtEncoder?.fullCodecString,
+          bitrateMode: xmtEncoder?.bitrateMode,
+          latencyMode: "quality",`);
   // Frame-0 sub-stage observability: only fires on init and the first frame so
   // frames 1..N incur zero overhead while 0% stalls pinpoint the exact blocker.
   replaceOnce(
