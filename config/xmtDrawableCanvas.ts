@@ -22,7 +22,9 @@ export function adaptDrawableCanvas(replaceOnce: (before: string, after: string)
     replaceOnce(legacy, legacy + '\n  ' + canvas + '.setAttribute("content", "drawable");');
   }
   replaceOnce('canvas.layoutSubtree === true', 'canvas.layoutSubtree === true || canvas.getAttribute("content") === "drawable"');
-  replaceOnce('    if (containsUrlMaskImage(element)) {', `    if (document.hidden) {
+  // Accelerated child canvases can disappear from Chrome DOM snapshots even
+  // after the pixel probe passes. Keep media on the original compositor.
+  replaceOnce('    if (containsUrlMaskImage(element)) {', `    if (document.hidden || element.querySelector("canvas,video,img,iframe")) {
       onHtmlInCanvasLayerOutcome({ native: false, reason: "Native canvas paint unavailable", shouldWarn: false });
     } else if (containsUrlMaskImage(element)) {`);
   // A hidden tab can stop delivering rAF between two nested paints.

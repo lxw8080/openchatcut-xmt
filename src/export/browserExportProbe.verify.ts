@@ -100,4 +100,24 @@ page.hidden = false;
 const nextPaint = waitForPaint(surface);
 surface.dispatchEvent(new Event('paint'));
 await nextPaint;
+
+// Chrome may omit a GPU-backed descendant even when nested CSS probes pass.
+const layerSource = adapted.slice(adapted.indexOf('var createLayer ='), adapted.indexOf('// src/throttle-progress.ts'));
+class TestLayer {
+  readonly child: string;
+  constructor(child: string) { this.child = child; }
+  querySelector(selectors: string) { return selectors.split(',').includes(this.child); }
+}
+const renderLayer = new Function(
+  'document', 'HTMLElement', 'OffscreenCanvas', 'compose', 'containsUrlMaskImage',
+  'containsLayoutSubtreeCanvas', 'drawWithHtmlInCanvas', layerSource + '\nreturn createLayer;',
+)(page, TestLayer, class { getContext() { return 'composer'; } }, async () => {}, () => false,
+  () => false, async () => 'native');
+for (const child of ['canvas', 'video', 'img', 'iframe', 'svg']) {
+  const layer = await renderLayer({
+    element: new TestLayer(child), scale: 1, cutout: { width: 16, height: 16 },
+    htmlInCanvasContext: {}, onHtmlInCanvasLayerOutcome() {},
+  });
+  assert.equal(layer, child === 'svg' ? 'native' : 'composer');
+}
 console.log('browserExportProbe.verify: OK (deadlines, cancellation, optional hint, capability errors, upstream storage adapter)');
