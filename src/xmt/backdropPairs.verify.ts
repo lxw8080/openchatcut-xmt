@@ -127,4 +127,24 @@ const apply = (s: TimelineState, next: TimelineState): TimelineState =>
   assert.equal(viaReduce, s, '非 XMT 工程的 no-op reduce 返回原状态');
 }
 
+// 整片风格会在 VB 放独立布景，和需要跟随宿主的衬底共存。
+{
+  const s = fixtureState();
+  const standalone = ['rally', 'board'].map((id, index) => ({
+    ...item(s, 'backdrop-001'),
+    id,
+    startFrame: 180 + index * 90,
+    props: { _xmt: { placement: 'backdrop', ...(index ? { backdrop: 'sports_board' } : {}) } },
+  }));
+  s.items = [...s.items, ...standalone];
+  for (const { id } of standalone) {
+    const selected = reduce(s, { type: 'select', id });
+    assert.deepEqual(ids(selected), ids(s));
+    assert.equal(selected.selectedId, id);
+  }
+  const removed = reduce(s, { type: 'remove', id: 'shot-001' });
+  assert.equal(has(removed, 'backdrop-001'), false);
+  for (const { id } of standalone) assert.ok(has(removed, id));
+}
+
 console.log('backdropPairs.verify.ts OK');

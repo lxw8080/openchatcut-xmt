@@ -21,8 +21,10 @@ export function syncXmtBackdrops(prev: TimelineState, next: TimelineState): Time
   for (const backdrop of next.items) {
     if (!isXmtBackdrop(backdrop)) continue;
     const pairId = xmtBackdropPairId(backdrop);
-    const pair = pairId ? nextById.get(pairId) : undefined;
-    const before = pairId ? beforeById.get(pairId) : undefined;
+    // 整片风格的独立布景没有宿主，不参与配对清理或跟随。
+    if (!pairId) continue;
+    const pair = nextById.get(pairId);
+    const before = beforeById.get(pairId);
 
     const followed = !!pair
       && backdrop.startFrame === pair.startFrame
@@ -40,7 +42,7 @@ export function syncXmtBackdrops(prev: TimelineState, next: TimelineState): Time
 
     // 宿主没了 / 宿主被换掉（仅 bed）→ 孤儿，收掉；
     // 宿主改了时长或位置而衬底没跟上 → 对齐跟随。
-    if (!pairId || !pair || swapped) {
+    if (!pair || swapped) {
       staleIds.push(backdrop.id);
     } else if (retimed && !followed) {
       followFrames.set(backdrop.id, {
