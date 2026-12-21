@@ -62,9 +62,9 @@ export function ExportProgressPanel({ progress, clock, renderEngine }: {
       </div>
       {live?.retryReason && <p className="cc-export-live-note" role="status">{live.retryReason}</p>}
       {lifecycle && !terminal && <p className="cc-export-live-note" role="status">
-        {lifecycle.visibility === 'hidden' ? '页面已进入后台，系统可能暂停导出；返回后将检查任务状态。'
-          : lifecycle.wakeLock === 'active' ? '已保持屏幕开启；手动锁屏或切到其他应用仍可能中断导出。'
-            : '屏幕保亮不可用或已释放，请保持页面在前台并避免自动锁屏。'}
+        {lifecycle.visibility === 'hidden' ? '正在后台导出。浏览器冻结标签页或电脑休眠时可能暂停。'
+          : lifecycle.wakeLock === 'active' ? '电脑上可切换标签页，请勿刷新或关闭导出页。锁屏或休眠可能中断导出。'
+            : '电脑上可切换标签页，请勿刷新或关闭导出页。屏幕保亮不可用，请避免自动锁屏。'}
       </p>}
       <div className={`cc-export-progress-track${percent === null && !terminal ? ' indeterminate' : ''}`}
         role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100}

@@ -30,6 +30,32 @@ export function adaptBrowserExportStorage(code: string): string {
     code = code.slice(0, closing) + '});' + code.slice(closing + 2);
   }
   const helper = fileURLToPath(new URL('../src/export/browserExportProbe.ts', import.meta.url));
+  const scheduler = fileURLToPath(new URL('../src/gl/waitScheduler.ts', import.meta.url));
+  // A failed worker drains current waiters once. Future waits must still
+  // settle when animation frames are suspended.
+  replaceOnce(
+    'pendingResolvers.push(resolve);',
+    'if (disposed) setTimeout(resolve, intervalMs); else pendingResolvers.push(resolve);',
+  );
+  // The worker must also advance GL readiness, not just poll delayRender.
+  // Cancel losing rAF callbacks so a long hidden export cannot accumulate them.
+  replaceOnce(
+    `const rafTick = new Promise((res) => {
+      requestAnimationFrame(() => res());
+    });
+    const backgroundSafeTick = keepalive ? Promise.race([rafTick, keepalive.waitForTick()]) : rafTick;
+    backgroundSafeTick.then(check);`,
+    `let frame;
+    const rafTick = new Promise((res) => {
+      frame = requestAnimationFrame(() => res());
+    });
+    const backgroundSafeTick = keepalive ? Promise.race([rafTick, keepalive.waitForTick()]) : rafTick;
+    backgroundSafeTick.then(() => {
+      cancelAnimationFrame(frame);
+      if (keepalive && document.hidden && !signal?.aborted) pollHiddenRenderChecks();
+      check();
+    }).catch(reject);`,
+  );
   // Frame-0 sub-stage observability: only fires on init and the first frame so
   // frames 1..N incur zero overhead while 0% stalls pinpoint the exact blocker.
   replaceOnce(
@@ -64,7 +90,7 @@ export function adaptBrowserExportStorage(code: string): string {
     'progress.encodedFrames++;',
     'progress.encodedFrames++;\n          if (frame === realFrameRange[0]) globalThis.__XMT_EXPORT_RENDER_PHASE__?.("frame0-done");',
   );
-  return `import { withBrowserOutputStorage } from ${JSON.stringify(helper)};\n${code}`;
+  return `import { pollHiddenRenderChecks } from ${JSON.stringify(scheduler)};\nimport { withBrowserOutputStorage } from ${JSON.stringify(helper)};\n${code}`;
 }
 
 export function xmtBrowserExportStorage(): Plugin {

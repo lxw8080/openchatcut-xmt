@@ -29,11 +29,26 @@ export interface WaitScheduler {
   cancel: () => void;
 }
 
+// Both ClipFx and GlTransition hold a delayRender handle until their media is
+// ready. The web renderer already polls those handles on a worker clock. Reuse
+// that clock when Chrome suspends rAF, including a frame queued before hiding.
+const pendingRenderChecks = new Set<() => void>();
+
+export function pollHiddenRenderChecks() {
+  // A check can enqueue its successor. Run it only on the next tick.
+  for (const check of [...pendingRenderChecks]) {
+    if (pendingRenderChecks.has(check)) check();
+  }
+}
+
 export function createWaitScheduler(blocking: boolean, timers: WaitTimers = browserTimers): WaitScheduler {
   let checks = 0;
   let frame = 0;
   let timer: unknown = null;
+  let pending: (() => void) | null = null;
   const cancel = () => {
+    if (pending) pendingRenderChecks.delete(pending);
+    pending = null;
     if (frame) timers.cancelFrame(frame);
     if (timer !== null) timers.clearTimer(timer);
     frame = 0;
@@ -44,7 +59,14 @@ export function createWaitScheduler(blocking: boolean, timers: WaitTimers = brow
       cancel();
       checks += 1;
       if (blocking || checks <= WAIT_FAST_CHECKS) {
-        frame = timers.requestFrame(() => { frame = 0; callback(); });
+        const run = () => {
+          if (pending !== run) return;
+          cancel();
+          callback();
+        };
+        pending = run;
+        if (blocking) pendingRenderChecks.add(run);
+        frame = timers.requestFrame(run);
       } else {
         timer = timers.setTimer(() => { timer = null; callback(); }, WAIT_SLOW_MS);
       }
