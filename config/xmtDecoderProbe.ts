@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 // 2026-09-12 重建时一度放弃了它——结果是 Windows 上每一次导出都在开跑前死在
 // 「编辑器未提供素材预检入口」，再被上游的 server 回退改写成一条 404。
 //
-// 这份 transform 只动 @remotion/media 的三处锚点，逐字对照丢失版产物里已在
+// 这份 transform 只动 @remotion/media 的导出锚点，逐字对照丢失版产物里已在
 // 线上跑过的注入还原；mediabunny 本体一个字节不碰（它的解码背压曾被误改过，
 // xmt 侧的产物检查会拒绝任何注入痕迹）。锚点漂移一律让构建失败——静默跳过
 // 看起来是一次健康的构建，实则悄悄丢了 Windows 的整条防线。
@@ -39,6 +39,12 @@ const RETRY_DELAY_PATCHED = [
   'var getRetryDelay = (previousAttempts, error) => {',
   '  if (typeof window === "undefined" || !window.__XMT_EXPORTING__) return null;',
   '  if (window.__XMT_EXPORT_SIGNAL__?.aborted || error?.name === "AbortError") return null;',
+  // Cover a short gateway outage without restarting the render. UrlSource
+  // checks disposal before and after each wait. Permanent errors fail fast.
+  '  if (error?.name === "ExportMediaHttpError") {',
+  '    if (![408, 502, 503, 504].includes(error.status)) return null;',
+  '    return [0.5, 1, 2, 4, 4, 4][previousAttempts - 1] ?? null;',
+  '  }',
   '  if (previousAttempts > 4) return null;',
   '  const msg = String(error?.message ?? error ?? "");',
   '  if (/Load failed|Failed to fetch|NetworkError|network[- ]?error|connection was lost|fetch/i.test(msg)) {',
@@ -104,6 +110,7 @@ async function xmtSelectDecoderOptions(src) {
       const probeInput = new Input2({ formats: ALL_FORMATS2,
         source: new UrlSource2(src, {
           getRetryDelay: probeRetryDelay,
+          fetchFn: exportMediaFetch(fetchController.signal),
           parallelism: 1,
           maxCacheSize: 8 * 1024 * 1024,
           requestInit: { signal: fetchController.signal },
@@ -321,11 +328,24 @@ function replaceExactlyOnce(code: string, anchor: string, replacement: string, w
 
 export function adaptDecoderProbe(code: string): string {
   let patched = replaceExactlyOnce(code, RETRY_DELAY_ANCHOR, RETRY_DELAY_PATCHED, 'UrlSource 重试策略');
+  const source = 'source: new UrlSource2(src, {\n      getRetryDelay,';
+  patched = replaceExactlyOnce(patched, source, source + `
+      fetchFn: typeof window !== "undefined" && window.__XMT_EXPORTING__
+        ? exportMediaFetch(window.__XMT_EXPORT_SIGNAL__) : undefined,`, '导出媒体 Range 读取');
+  // Preserve transport errors across both format detection and later seeks.
+  // An unsupported container still follows the original null-format path.
+  const format = 'return await input.getFormat();\n  } catch (err) {';
+  patched = replaceExactlyOnce(patched, format, format + `
+    if (err?.name === "ExportMediaHttpError" ||
+        (typeof window !== "undefined" && window.__XMT_EXPORTING__ && /^Error fetching /.test(err?.message))) throw err;`, '容器检测读取错误');
+  const decode = 'Internals16.Log.info({ logLevel, tag: "@remotion/media" }, `Error decoding';
+  patched = replaceExactlyOnce(patched, decode,
+    'if (err?.name === "ExportMediaHttpError") throw err;\n    ' + decode, '抽帧读取错误');
   patched = replaceExactlyOnce(patched, VIDEO_SINK_ANCHOR, VIDEO_SINK_PATCHED, 'VideoSampleSink 构造');
   patched = replaceExactlyOnce(patched, AUDIO_SINK_ANCHOR, AUDIO_SINK_PATCHED, 'AudioSampleSink 返回');
   patched = replaceExactlyOnce(patched, GET_SINK_ANCHOR, GET_SINK_HEAD + OPEN_SOURCE_BLOCK + '// src/get-sink.ts\n', 'makeSinks 收尾');
   const helper = fileURLToPath(new URL('../src/export/browserDecoderProbe.ts', import.meta.url));
-  return `import { verifyExportVideoSeek } from ${JSON.stringify(helper)};\n${patched}`;
+  return `import { exportMediaFetch, verifyExportVideoSeek } from ${JSON.stringify(helper)};\n${patched}`;
 }
 
 export function xmtDecoderProbe(): Plugin {

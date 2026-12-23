@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transform } from 'esbuild';
-import { verifyExportVideoSeek } from './browserDecoderProbe';
+import { exportMediaFetch, verifyExportVideoSeek } from './browserDecoderProbe';
 import { adaptDecoderProbe } from '../../config/xmtDecoderProbe';
 import { assertExportMediaReadable } from './exportMediaPlan';
 
@@ -40,9 +40,59 @@ assert.equal(evalRetryDelay(2, new TypeError('Failed to fetch')), 0.5);
 assert.equal(evalRetryDelay(4, new TypeError('The network connection was lost.')), 2);
 assert.equal(evalRetryDelay(5, new TypeError('Load failed')), null, 'retries must remain bounded');
 assert.equal(evalRetryDelay(1, Object.assign(new Error('cancelled'), { name: 'AbortError' })), null);
+// Test the transformed source factory with a real Mediabunny reader. A 502
+// must retry the Range on this input, never appear as an unknown container.
+const factoryStart = adaptedMedia.indexOf('var getFormatOrNullOrNetworkError');
+const factoryEnd = adaptedMedia.indexOf('let xmtProbeHandoff', factoryStart);
+const media = await import('mediabunny');
+const makeSinks = runInNewContext(adaptedMedia.slice(factoryStart, factoryEnd) + '\nmakeSinks', {
+  window: mockWindow, exportMediaFetch, getRetryDelay: evalRetryDelay, isNetworkError: () => false,
+  resolveRequestInit: () => undefined, getMaxSourceCacheSize: () => 1024 * 1024,
+  Input2: media.Input, UrlSource2: media.UrlSource, ALL_FORMATS2: media.ALL_FORMATS,
+  MATROSKA: media.MATROSKA, WEBM: media.WEBM, rememberActualMatroskaTimestamps: () => null,
+});
+const originalFetch = globalThis.fetch;
+const mediaUrl = 'https://example.org/library/api/assets/7/stream?fp=test';
+const requests: string[] = [];
+const statuses = [502, 206, 403, 404, 416, 502];
+try {
+  Object.assign(globalThis, { window: { location: { href: mediaUrl } } });
+  globalThis.fetch = async (url, init) => {
+    requests.push(String(url) + ' ' + new Headers(init?.headers).get('Range'));
+    const status = statuses.shift()!;
+    if (status !== 206) return new Response('failed', { status });
+    // Minimal valid PCM WAV header and one sample, enough for format detection.
+    const data = Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000', 'hex');
+    return new Response(data, { status, headers: { 'Content-Range': 'bytes 0-45/46' } });
+  };
+  const read = async () => {
+    const sinks = makeSinks(mediaUrl);
+    try { return await (await sinks.promise).getVideo(); }
+    finally { sinks.dispose(); }
+  };
+  assert.equal(await read(), 'no-video-track');
+  assert.deepEqual(requests, Array(2).fill(mediaUrl + ' bytes=0-'));
+  await assert.rejects(read(), /素材 7.*HTTP 403/);
+  await assert.rejects(read(), /Error fetching .*fp=test: 404/);
+  await assert.rejects(read(), /Error fetching .*fp=test: 416/);
+  mockWindow.__XMT_EXPORTING__ = false;
+  assert.equal(await read(), 'unknown-container-format', 'preview keeps upstream behavior');
+  assert.equal(requests.length, 6);
+} finally {
+  mockWindow.__XMT_EXPORTING__ = true;
+  globalThis.fetch = originalFetch;
+  Reflect.deleteProperty(globalThis, 'window');
+}
+for (const status of [408, 502, 503, 504, 401, 403, 404, 416, 500]) {
+  const error = { name: 'ExportMediaHttpError', status };
+  assert.deepEqual(Array.from({ length: 7 }, (_, i) => evalRetryDelay(i + 1, error)),
+    [408, 502, 503, 504].includes(status) ? [0.5, 1, 2, 4, 4, 4, null] : Array(7).fill(null));
+}
 const retryAbort = new AbortController();
 retryAbort.abort();
 mockWindow.__XMT_EXPORT_SIGNAL__ = retryAbort.signal;
+assert.equal(evalRetryDelay(1, { name: 'ExportMediaHttpError', status: 502 }), null);
+await assert.rejects(exportMediaFetch(retryAbort.signal)(mediaUrl), { name: 'AbortError' });
 assert.equal(evalRetryDelay(1, new TypeError('Load failed')), null, 'aborted export must stop retrying immediately');
 
 // Validate assertExportMediaReadable deduplicates URLs, bounds concurrency to <=4, and retries transient Load failed.
@@ -149,6 +199,7 @@ const evalOpenSource = runInNewContext(
     AudioSampleSink: class {},
     makeSinks: () => { throw new Error('makeSinks must not be called when handoff succeeds'); },
     getRetryDelay: () => null,
+    exportMediaFetch,
     verifyExportVideoSeek,
   },
 ) as (src: string, signal?: AbortSignal, opts?: unknown) => Promise<{ seeksVerified: boolean }>;
