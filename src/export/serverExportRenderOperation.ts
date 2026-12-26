@@ -136,14 +136,15 @@ async function submitExport(
   if (host && (format !== 'video' || codec !== 'h264')) {
     throw new Error(context.t('本站没有服务端渲染进程，无法提取音轨或渲染 ProRes 母带；成片请用浏览器导出或「使用本机导出」'));
   }
+  const body = submissionBody(context, format, codec, operationId);
   if (host) {
     const flush = (window as unknown as { __XMT_FLUSH_PROJECT__?: () => Promise<number> }).__XMT_FLUSH_PROJECT__;
     void reportExportDiagnostic('flush-started');
-    await flush?.();
+    if (!flush) throw new Error(context.t('工程尚未加载完成。'));
+    body.baseRevision = await flush();
+    body.xmtJobId = host.jobId;
     void reportExportDiagnostic('flush-finished');
   }
-  const body = submissionBody(context, format, codec, operationId);
-  if (host) body.xmtJobId = host.jobId;
   signal?.throwIfAborted();
   onSubmitting?.();
   void reportExportDiagnostic('submit-started');

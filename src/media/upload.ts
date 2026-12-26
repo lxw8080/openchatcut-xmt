@@ -1,3 +1,4 @@
+import { xmtHost } from '../xmt/host';
 import type { MediaAsset, MediaAssetKind } from '../editor/types';
 import { t } from '../i18n/locale';
 import { putMediaBlob } from '../persist/mediaBlobStore';
@@ -180,6 +181,8 @@ const newId = () => (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypt
 export async function normalizeUploadedVideo(
   src: string,
 ): Promise<{ src: string; width?: number; height?: number; durationSeconds?: number; fps?: number }> {
+  // XMT 保留原片，导出准备阶段按需生成兼容副本。
+  if (xmtHost() && src.startsWith('/media/uploads/')) return { src };
   try {
     const res = await fetch('/api/normalize-media', {
       method: 'POST',

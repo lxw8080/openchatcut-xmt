@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { PlayerRef } from '@remotion/player';
 import { enqueueVisualAnalysis } from '../agent/progress/visual-analysis-jobs';
 import { useT } from '../i18n/locale';
 import { pendingAutosaveAfterObservation, recoverFailedAutosave } from '../persist/autosaveRecovery';
 import { acknowledgeIngestedGenerationResults, resumeOpenGenerationJobs } from '../persist/jobRegistryStore';
-import { saveXmtProject } from '../xmt/projectBridge';
+import { hasPendingUpload, registerProjectFlush, saveXmtProject } from '../xmt/projectBridge';
 import { showAppToast } from '../ui/appToast';
 import type { EditorCommands } from './store';
 import type { ProjectDoc, TimelineState } from './types';
@@ -27,9 +27,7 @@ interface PendingSave {
   doc: ProjectDoc;
 }
 
-interface XmtSaveResult {
-  status: 'saved' | 'failed';
-}
+type XmtSaveResult = { status: 'saved'; revision: number } | { status: 'failed' };
 
 function usePendingSaveQueue(): {
   unsavedRef: MutableRef<PendingSave | null>;
@@ -53,13 +51,13 @@ function usePendingSaveQueue(): {
   }, [t]);
   const enqueuePendingSave = useCallback((): Promise<XmtSaveResult> | null => {
     const pending = unsavedRef.current;
-    if (!pending) return null;
+    if (!pending || hasPendingUpload(pending.doc)) return null;
     unsavedRef.current = null;
     const attempt = ++latestSaveAttemptRef.current;
     // xmt fork：保存直达宿主 API（PUT projectUrl，非 2xx 即失败重排），不再走
     // 上游的 project-store 队列 —— 这里没有自有 server，localStorage 落盘等于丢稿。
     const saving: Promise<XmtSaveResult> = saveXmtProject(pending.doc)
-      .then((): XmtSaveResult => ({ status: 'saved' }))
+      .then((revision): XmtSaveResult => ({ status: 'saved', revision }))
       .catch((): XmtSaveResult => {
         unsavedRef.current = recoverFailedAutosave({
           currentUnsaved: unsavedRef.current,
@@ -86,26 +84,53 @@ function useEditorAutosave(projectId: string, doc: ProjectDoc): () => Promise<bo
   const t = useT();
   const { unsavedRef, inFlightRef, enqueuePendingSave } = usePendingSaveQueue();
   const previousDocumentRef = useRef<PendingSave | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const next = { projectId, doc };
-    const pending = pendingAutosaveAfterObservation(previousDocumentRef.current, next);
+    const previous = previousDocumentRef.current;
     previousDocumentRef.current = next;
-    unsavedRef.current = pending;
-    if (pending === null) return undefined;
-    const timer = setTimeout(() => { enqueuePendingSave(); }, 500);
-    return () => clearTimeout(timer);
-  }, [doc, enqueuePendingSave, projectId, unsavedRef]);
-  const flushBeforeLeave = useCallback(async (): Promise<boolean> => {
-    const saving = enqueuePendingSave() ?? inFlightRef.current;
-    if (saving) {
-      const result = await saving;
-      if (result.status === 'failed') {
-        showAppToast(t('工程仍未保存，已阻止离开。请继续编辑以重试保存。'), { error: true });
-        return false;
+    if (previous?.projectId !== projectId) unsavedRef.current = null;
+    const pending = pendingAutosaveAfterObservation(previous, next);
+    if (pending) unsavedRef.current = pending;
+    if (!unsavedRef.current) return undefined;
+    const timer = setTimeout(() => {
+      if (unsavedRef.current && hasPendingUpload(unsavedRef.current.doc)) {
+        showAppToast(t('素材上传中，完成后将自动保存工程。'));
+        return;
       }
+      enqueuePendingSave();
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [doc, enqueuePendingSave, projectId, t, unsavedRef]);
+
+  const drain = useCallback(async (force: boolean): Promise<number> => {
+    if (force && !unsavedRef.current && !inFlightRef.current) {
+      unsavedRef.current = previousDocumentRef.current;
     }
-    return true;
-  }, [enqueuePendingSave, inFlightRef, t]);
+    let revision = 0;
+    while (unsavedRef.current || inFlightRef.current) {
+      const saving = inFlightRef.current ?? enqueuePendingSave();
+      if (!saving) throw new Error(t('素材尚未上传完成，请稍后再试。'));
+      const result = await saving;
+      if (result.status === 'failed') throw new Error(t('工程尚未保存，请重试。'));
+      revision = result.revision;
+    }
+    if (force && !revision) throw new Error(t('工程尚未加载完成。'));
+    return revision;
+  }, [enqueuePendingSave, inFlightRef, t, unsavedRef]);
+  useLayoutEffect(() => registerProjectFlush(
+    () => drain(true),
+    () => Boolean(unsavedRef.current || inFlightRef.current),
+  ), [drain, inFlightRef, unsavedRef]);
+
+  const flushBeforeLeave = useCallback(async (): Promise<boolean> => {
+    try {
+      await drain(false);
+      return true;
+    } catch (cause) {
+      showAppToast(cause instanceof Error ? cause.message : t('工程仍未保存，已阻止离开。'), { error: true });
+      return false;
+    }
+  }, [drain, t]);
   useBrowserSaveGuards(enqueuePendingSave, unsavedRef, inFlightRef);
   return flushBeforeLeave;
 }

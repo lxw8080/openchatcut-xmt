@@ -38,6 +38,7 @@ interface ReviewPanelProps extends ReviewCommentsButtonProps {
   comments: ReviewComment[];
   busy: boolean;
   error: string;
+  reload: () => void;
   target: ReviewOpenRequest | null;
   anchorRef: RefObject<HTMLButtonElement | null>;
   commit: (next: ReviewComment[]) => Promise<boolean>;
@@ -49,7 +50,7 @@ export function ReviewCommentsButton(props: ReviewCommentsButtonProps) {
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState<ReviewOpenRequest | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const { comments, busy, error, commit } = useStoredComments(props.projectId);
+  const { comments, busy, error, commit, reload } = useStoredComments(props.projectId);
   const openCount = comments.filter((comment) => !comment.resolved).length;
 
   useEffect(() => {
@@ -74,7 +75,7 @@ export function ReviewCommentsButton(props: ReviewCommentsButtonProps) {
         {openCount > 0 && <span style={countBadge}>{openCount}</span>}
       </button>
       {open && createPortal(
-        <ReviewPanel {...props} comments={comments} busy={busy} error={error}
+        <ReviewPanel {...props} comments={comments} busy={busy} error={error} reload={reload}
           target={target} anchorRef={buttonRef} commit={commit} onClose={() => setOpen(false)} />,
         document.body,
       )}
@@ -84,37 +85,43 @@ export function ReviewCommentsButton(props: ReviewCommentsButtonProps) {
 
 function useStoredComments(projectId: string) {
   const t = useT();
-  const [comments, setComments] = useState<ReviewComment[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [stored, setStored] = useState<Awaited<ReturnType<typeof loadReviewComments>> | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const generation = useRef(0);
 
   useEffect(() => {
-    let cancelled = false;
-    setComments([]);
+    const current = ++generation.current;
+    setStored(null);
+    setSaving(false);
     setError('');
     loadReviewComments(projectId)
-      .then((loaded) => { if (!cancelled) setComments(loaded); })
+      .then((loaded) => { if (current === generation.current) setStored(loaded); })
       .catch((cause) => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : t('评论加载失败'));
+        if (current === generation.current) setError(cause instanceof Error ? cause.message : t('评论加载失败'));
       });
-    return () => { cancelled = true; };
-  }, [projectId, t]);
+    return () => { generation.current++; };
+  }, [projectId, attempt, t]);
 
+  const busy = !stored || saving || Boolean(error);
   const commit = async (next: ReviewComment[]) => {
-    setBusy(true);
-    setError('');
+    if (busy || !stored) return false;
+    const current = generation.current;
+    setSaving(true);
     try {
-      await saveReviewComments(projectId, next);
-      setComments(next);
+      const revision = await saveReviewComments(projectId, next, stored.revision);
+      if (current !== generation.current) return false;
+      setStored({ comments: next, revision });
       return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('评论保存失败'));
+      if (current === generation.current) setError(cause instanceof Error ? cause.message : t('评论保存失败'));
       return false;
     } finally {
-      setBusy(false);
+      if (current === generation.current) setSaving(false);
     }
   };
-  return { comments, busy, error, commit };
+  return { comments: stored?.comments ?? [], busy, error, commit, reload: () => setAttempt((n) => n + 1) };
 }
 
 function ReviewPanel(props: ReviewPanelProps) {
@@ -194,7 +201,9 @@ function ReviewPanel(props: ReviewPanelProps) {
       <AddCommentForm text={text} setText={setText} busy={props.busy} onAdd={addComment} />
       <CommentList {...props} comments={visible} replyingTo={replyingTo} reply={reply}
         setReply={setReply} setReplyingTo={setReplyingTo} addReply={addReply} />
-      {props.error && <div role="alert" style={errorRow}>{props.error}</div>}
+      {props.error && <div role="alert" style={errorRow}>{props.error}{' '}
+        <button type="button" style={smallButton} onClick={props.reload}>{t('重新加载评论')}</button>
+      </div>}
     </div>
   );
 }

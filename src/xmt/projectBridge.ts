@@ -91,7 +91,21 @@ export async function fetchXmtProject(): Promise<ProjectDoc> {
   return data.project;
 }
 
+export function hasPendingUpload(doc: ProjectDoc): boolean {
+  const pending: unknown[] = [doc.assets, doc.timelines];
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== 'object') continue;
+    if ('src' in value && typeof value.src === 'string' && /^\s*blob:/i.test(value.src)) return true;
+    for (const child of Object.values(value)) {
+      if (child && typeof child === 'object') pending.push(child);
+    }
+  }
+  return false;
+}
+
 export async function saveXmtProject(doc: ProjectDoc): Promise<number> {
+  if (hasPendingUpload(doc)) throw new Error('素材尚未上传完成。');
   const host = requireXmtHost();
   if (typeof globalThis !== 'undefined') {
     (globalThis as Record<string, unknown>).__XMT_LATEST_PROJECT__ = doc;
@@ -113,19 +127,16 @@ export async function saveXmtProject(doc: ProjectDoc): Promise<number> {
   return revision;
 }
 
-/** 本地渲染冻结入口：把最近一次保存的工程强制落库，返回可用 revision。 */
-export async function flushXmtProject(): Promise<number> {
-  const latest = (globalThis as Record<string, unknown> | undefined)?.__XMT_LATEST_PROJECT__ as ProjectDoc | undefined;
-  if (!latest) {
-    throw new Error('工程尚未加载完成。');
-  }
-  return saveXmtProject(latest);
-}
-
-// 宿主侧 editor-local-render.js 的取数口：拉起本地渲染器后用它冻结当前工程。
-if (typeof globalThis !== 'undefined') {
+// 宿主冻结的是当前编辑器内的文档，包括防抖窗口里的编辑和仍在上传的素材。
+export function registerProjectFlush(flush: () => Promise<number>, dirty: () => boolean): () => void {
   const globals = globalThis as Record<string, unknown>;
-  globals.__XMT_FLUSH_PROJECT__ = (): Promise<number> => flushXmtProject();
+  globals.__XMT_FLUSH_PROJECT__ = flush;
+  globals.__XMT_HAS_UNSAVED_PROJECT__ = dirty;
+  return () => {
+    if (globals.__XMT_FLUSH_PROJECT__ !== flush) return;
+    delete globals.__XMT_FLUSH_PROJECT__;
+    delete globals.__XMT_HAS_UNSAVED_PROJECT__;
+  };
 }
 
 export async function renameXmtProject(title: string): Promise<void> {
@@ -143,30 +154,36 @@ export async function renameXmtProject(title: string): Promise<void> {
 
 // ── 审片评论 ───────────────────────────────────────────────────────────────
 
-export async function fetchXmtReviewComments(): Promise<unknown[]> {
+export async function fetchXmtReviewComments(): Promise<{ comments: unknown[]; revision: string }> {
   const host = requireXmtHost();
   const response = await fetch(host.reviewCommentsUrl, { cache: 'no-store' });
   if (!response.ok) {
     throw new Error(`评论加载失败（HTTP ${response.status}）。`);
   }
-  const body = await response.json() as XmtEnvelope<{ comments?: unknown[] }>;
-  if (!body.data || !Array.isArray(body.data.comments)) {
-    throw new Error('评论响应缺少 data.comments 字段。');
+  const body = await response.json() as XmtEnvelope<{ comments: unknown[]; revision: string }>;
+  if (!body.success || !Array.isArray(body.data?.comments)
+      || typeof body.data.revision !== 'string' || !body.data.revision) {
+    throw new Error('未读到完整评论或版本，请重新加载。');
   }
-  return body.data.comments;
+  return body.data;
 }
 
-export async function saveXmtReviewComments(comments: unknown[]): Promise<void> {
+export async function saveXmtReviewComments(comments: unknown[], baseRevision: string): Promise<string> {
   const host = requireXmtHost();
   const response = await fetch(host.reviewCommentsUrl, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': host.csrfToken },
-    body: JSON.stringify({ comments }),
+    body: JSON.stringify({ comments, base_revision: baseRevision }),
   });
   if (!response.ok) {
     const detail = await errorMessage(response);
     throw new Error(detail ? String(detail) : `评论保存失败（HTTP ${response.status}）。`);
   }
+  const body = await response.json() as XmtEnvelope<{ revision: string }>;
+  if (!body.success || typeof body.data?.revision !== 'string' || !body.data.revision) {
+    throw new Error('未收到评论保存版本，请重新加载确认。');
+  }
+  return body.data.revision;
 }
 
 // ── 候选替换 / 素材检索 ────────────────────────────────────────────────────

@@ -58,6 +58,7 @@ function normalize(value: Partial<XmtEditorHost> | undefined): XmtEditorHost | n
 }
 
 export function xmtHost(): XmtEditorHost | null {
+  if (typeof window === 'undefined') return null;
   return normalize((window as unknown as XmtWindow).__XMT_EDITOR__);
 }
 

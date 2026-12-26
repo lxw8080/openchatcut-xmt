@@ -1,3 +1,4 @@
+import { xmtHost } from '../../xmt/host';
 import { createMediaSourceRevision } from '../../editor/mediaSourceRevision';
 import type { MediaAsset } from '../../editor/types';
 import { safeSourceFilename } from '../../media/sourceFilename';
@@ -171,6 +172,8 @@ async function normalizeVideoSrc(src: string): Promise<{
   normalized?: boolean; durationSeconds?: number;
 }> {
   if (!src.startsWith('/media/uploads/')) return { src };
+  // XMT 保留原片，导出准备阶段按需生成兼容副本。
+  if (xmtHost() && src.startsWith('/media/uploads/')) return { src };
   try {
     const response = await fetch('/api/normalize-media', {
       method: 'POST',
