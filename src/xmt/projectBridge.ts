@@ -81,13 +81,15 @@ export async function fetchXmtProject(): Promise<ProjectDoc> {
   }
   const body = await response.json() as XmtEnvelope<{ project?: ProjectDoc; revision?: number }>;
   const data = body.data;
-  if (!data || typeof data.project !== 'object' || data.project === null) {
+  if (!body.success || !data || typeof data.project !== 'object' || data.project === null) {
     throw new Error('工程响应缺少 data.project 字段。');
   }
-  if (typeof globalThis !== 'undefined') {
-    (globalThis as Record<string, unknown>).__XMT_LATEST_PROJECT__ = data.project;
-    (globalThis as Record<string, unknown>).__XMT_LATEST_PROJECT_REVISION__ = Number(data.revision) || 0;
+  if (typeof data.revision !== 'number' || !Number.isSafeInteger(data.revision) || data.revision < 0) {
+    throw new Error('工程版本无效，请重新加载。');
   }
+  const globals = globalThis as Record<string, unknown>;
+  globals.__XMT_LATEST_PROJECT__ = data.project;
+  globals.__XMT_LATEST_PROJECT_REVISION__ = data.revision;
   return data.project;
 }
 
@@ -107,9 +109,12 @@ export function hasPendingUpload(doc: ProjectDoc): boolean {
 export async function saveXmtProject(doc: ProjectDoc): Promise<number> {
   if (hasPendingUpload(doc)) throw new Error('素材尚未上传完成。');
   const host = requireXmtHost();
-  if (typeof globalThis !== 'undefined') {
-    (globalThis as Record<string, unknown>).__XMT_LATEST_PROJECT__ = doc;
+  const globals = globalThis as Record<string, unknown>;
+  const base = globals.__XMT_LATEST_PROJECT_REVISION__;
+  if (typeof base !== 'number' || !Number.isSafeInteger(base) || base < 0) {
+    throw new Error('工程版本尚未加载。');
   }
+  globals.__XMT_LATEST_PROJECT__ = doc;
   const response = await fetch(host.projectUrl, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': host.csrfToken },
@@ -120,10 +125,12 @@ export async function saveXmtProject(doc: ProjectDoc): Promise<number> {
     const detail = body?.message ?? body?.error;
     throw new Error(detail ? String(detail) : `工程保存失败（HTTP ${response.status}）。`);
   }
-  const revision = Number(body.data?.revision) || 0;
-  if (typeof globalThis !== 'undefined') {
-    (globalThis as Record<string, unknown>).__XMT_LATEST_PROJECT_REVISION__ = revision;
+  const revision = body?.data?.revision;
+  if (body?.success !== true || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision <= base) {
+    throw new Error('未收到有效的保存版本，工程仍未确认保存。');
   }
+  // 宿主会先读响应副本以便放行后续保存。迟到的响应不得倒退基线。
+  if (globals.__XMT_LATEST_PROJECT_REVISION__ === base) globals.__XMT_LATEST_PROJECT_REVISION__ = revision;
   return revision;
 }
 
