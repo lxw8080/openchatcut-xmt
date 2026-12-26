@@ -98,7 +98,10 @@ export function hasPendingUpload(doc: ProjectDoc): boolean {
   while (pending.length) {
     const value = pending.pop();
     if (!value || typeof value !== 'object') continue;
-    if ('src' in value && typeof value.src === 'string' && /^\s*blob:/i.test(value.src)) return true;
+    const media = value as { src?: unknown; denoisedSrc?: unknown };
+    for (const src of [media.src, media.denoisedSrc]) {
+      if (typeof src === 'string' && /^\s*blob:/i.test(src)) return true;
+    }
     for (const child of Object.values(value)) {
       if (child && typeof child === 'object') pending.push(child);
     }

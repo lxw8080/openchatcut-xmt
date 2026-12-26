@@ -129,6 +129,7 @@ export type ProjectAction =
   | ({ type: 'pool.relinkAsset'; id: string } & MediaAssetRelinkPatch)
   | { type: 'pool.canonicalizeAsset'; duplicateId: string; canonicalId: string }
   | { type: 'pool.removeAsset'; id: string }
+  | { type: 'pool.settleUpload'; id: string; patch: MediaAssetRelinkPatch | null; canonicalId?: string }
   | { type: 'design.set'; style: DesignStyle | null }
   | { type: 'design.patch'; patch: Partial<DesignStyle> };
 

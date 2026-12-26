@@ -60,6 +60,8 @@ export interface EditorCommands {
   editMediaAsset: (id: string, patch: Partial<Pick<MediaAsset, 'name' | 'code' | 'props' | 'favorite' | 'sourceTimecode' | 'captureClock'>>) => void;
   /** Remove a library asset from the media pool. */
   removeMediaAsset: (id: string) => void;
+  /** Resolve a temporary upload across the entire history, including edits made while it was pending. */
+  settleMediaUpload: (id: string, patch: MediaAssetRelinkPatch | null, canonicalId?: string) => void;
   /** Remove selected assets and all linked timeline references as one undoable action. */
   removeMediaAssets: (ids: string[]) => void;
   canonicalizeMediaAsset: (duplicateId: string, canonicalId: string) => void;

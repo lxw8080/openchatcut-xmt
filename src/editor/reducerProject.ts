@@ -148,6 +148,16 @@ export function projectReduce(p: ProjectDoc, a: AnyAction): ProjectDoc {
           : a.patch;
         return { ...p, assets: p.assets.map((item) => item.id === a.id ? { ...item, ...patch } : item) };
       }
+      case 'pool.settleUpload': {
+        const asset = p.assets.find((item) => item.id === a.id);
+        // Undo may already have removed this import, or the user may have replaced it.
+        if (!asset || (!asset.src.startsWith('blob:') && asset.src !== a.patch?.src)) return p;
+        if (!a.patch) return projectReduce(p, { type: 'pool.removeAsset', id: a.id });
+        if (a.canonicalId && p.assets.some((item) => item.id === a.canonicalId)) {
+          return canonicalizeMediaAsset(p, a.id, a.canonicalId);
+        }
+        return projectReduce(p, { type: 'pool.relinkAsset', id: a.id, ...a.patch, name: asset.name });
+      }
       case 'pool.relinkAsset': {
         // Relink File / Relink Missing Media updates the pool asset and every clip using its old src.
         const asset = p.assets.find((item) => item.id === a.id);

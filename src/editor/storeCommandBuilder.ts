@@ -152,6 +152,7 @@ export function buildCommands(dispatch: ProjectDispatch, getDoc: () => ProjectDo
       }),
       editMediaAsset: (id, patch) => dispatch({ type: 'pool.updateAsset', id, patch }),
       removeMediaAsset: (id) => dispatch({ type: 'pool.removeAsset', id }),
+      settleMediaUpload: (id, patch, canonicalId) => dispatch({ type: 'pool.settleUpload', id, patch, canonicalId }),
       removeMediaAssets: (ids) => dispatch({
         type: 'batch',
         actions: ids.map((id) => ({ type: 'pool.removeAsset', id })),

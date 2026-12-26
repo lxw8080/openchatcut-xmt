@@ -143,10 +143,9 @@ function updatePlacedAsset(batch: DropBatch, asset: MediaAsset, context: DropCon
 
 function removePlacedAsset(batch: DropBatch, assetId: string, context: DropContext): void {
   const index = batch.placedItems.findIndex((candidate) => candidate.assetId === assetId);
+  context.commands.settleMediaUpload(assetId, null);
   if (index < 0) return;
-  const [{ itemId }] = batch.placedItems.splice(index, 1);
-  context.commands.removeItem(itemId);
-  context.commands.removeMediaAsset(assetId);
+  batch.placedItems.splice(index, 1);
   reflowPlacedBatch(batch, context);
 }
 
@@ -157,7 +156,7 @@ function timelineImportHooks(batch: DropBatch, context: DropContext, placeholder
       onCanonical: (canonical, duplicateId) => {
         const placement = batch.placedItems.find((candidate) => candidate.assetId === duplicateId);
         if (placement) placement.assetId = canonical.id;
-        context.commands.canonicalizeMediaAsset(duplicateId, canonical.id);
+        context.commands.settleMediaUpload(duplicateId, mediaAssetRelinkPatch(canonical), canonical.id);
         updatePlacedAsset(batch, canonical, context);
       },
     }),
@@ -167,11 +166,11 @@ function timelineImportHooks(batch: DropBatch, context: DropContext, placeholder
       resolve(asset);
     },
     onUploaded: (info) => {
-      context.commands.relinkMediaAsset(info.id, uploadedMediaRelinkPatch(info));
+      context.commands.settleMediaUpload(info.id, uploadedMediaRelinkPatch(info));
       context.startAssetTranscription(info, info.asrPath);
     },
     onReady: (asset, durationFps) => {
-      context.commands.relinkMediaAsset(asset.id, mediaAssetRelinkPatch(asset, durationFps));
+      context.commands.settleMediaUpload(asset.id, mediaAssetRelinkPatch(asset, durationFps));
       if (asset.kind !== 'audio') refreshVisualAnalysis(asset);
       updatePlacedAsset(batch, asset, context);
     },

@@ -53,6 +53,12 @@ export function historyReduce(h: History, a: AnyAction | HistoryControlAction): 
     const next = h.future[0];
     return { past: pushHistory(h.past, h.present), present: next, future: h.future.slice(1), gesture: undefined };
   }
+  if (a.type === 'pool.settleUpload') {
+    // Completing a transfer is not another edit. Never put an expired object URL
+    // back on the timeline, even when the user undid the import before completion.
+    const settle = (doc: ProjectDoc) => projectReduce(doc, a);
+    return { ...h, past: h.past.map(settle), present: settle(h.present), future: h.future.map(settle) };
+  }
   const { next, mutating } = reduceHistoryAction(h.present, a);
   if (next === h.present) return h;
   if (mutating) {

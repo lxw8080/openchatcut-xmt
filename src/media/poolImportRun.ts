@@ -47,7 +47,8 @@ export function poolImportHooks(run: PoolImportRun, onProgress?: (ratio: number)
       getAssets: () => run.stateRef.current.assets ?? [],
       onCanonical: (canonical, duplicateId) => {
         run.canonicalizedAsset = canonical;
-        run.commands.canonicalizeMediaAsset(run.targetId ?? duplicateId, canonical.id);
+        if (run.targetId) run.commands.canonicalizeMediaAsset(run.targetId, canonical.id);
+        else run.commands.settleMediaUpload(duplicateId, mediaAssetRelinkPatch(canonical), canonical.id);
       },
     }),
     onPlaceholder: (asset, durationFps) => {
@@ -58,13 +59,15 @@ export function poolImportHooks(run: PoolImportRun, onProgress?: (ratio: number)
       run.lifecycle?.onPlaceholder?.(asset);
     },
     onUploaded: (info) => {
-      if (!run.targetId) run.commands.relinkMediaAsset(info.id, uploadedMediaRelinkPatch(info));
+      if (!run.targetId) run.commands.settleMediaUpload(info.id, uploadedMediaRelinkPatch(info));
       const start = run.transcriptionGate.uploaded(info);
       if (start && shouldAutoTranscribeIngest()) run.startAssetTranscription(start.asset, start.asrPath);
     },
     onReady: (asset, durationFps) => {
       const ready = run.targetId ? { ...asset, id: run.targetId } : asset;
-      run.commands.relinkMediaAsset(ready.id, mediaAssetRelinkPatch(ready, durationFps));
+      const patch = mediaAssetRelinkPatch(ready, durationFps);
+      if (run.targetId) run.commands.relinkMediaAsset(ready.id, patch);
+      else run.commands.settleMediaUpload(ready.id, patch);
       const start = run.transcriptionGate.ready(ready);
       if (start && shouldAutoTranscribeIngest()) run.startAssetTranscription(start.asset, start.asrPath);
       if (ready.kind !== 'audio') refreshVisualAnalysis(ready);
@@ -111,7 +114,7 @@ export async function importAssetToPool(
     lifecycle?.onAssetUpdated?.(ready);
     return ready;
   } catch (error) {
-    if (run.placeholderId) context.commands.removeMediaAsset(run.placeholderId);
+    if (run.placeholderId) context.commands.settleMediaUpload(run.placeholderId, null);
     lifecycle?.onFailure?.(run.placeholder, error);
     throw error;
   }
