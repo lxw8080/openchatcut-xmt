@@ -32,7 +32,7 @@ export interface ReviewComment {
   replies: ReviewReply[];
 }
 
-const MAX_TEXT_LENGTH = 4_000;
+export const MAX_TEXT_LENGTH = 4_000;
 const finiteInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
 const optionalString = (value: unknown): boolean => value === undefined || typeof value === 'string';

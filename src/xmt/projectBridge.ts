@@ -164,36 +164,49 @@ export async function renameXmtProject(title: string): Promise<void> {
 
 // ── 审片评论 ───────────────────────────────────────────────────────────────
 
+interface ReviewReceipt {
+  comments?: unknown[];
+  revision: string;
+}
+
+async function requestReviewComments(init: RequestInit): Promise<ReviewReceipt> {
+  const saving = init.method === 'PUT';
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await fetch(requireXmtHost().reviewCommentsUrl, { ...init, signal: controller.signal });
+    const body = await response.json().catch(() => null) as XmtEnvelope<ReviewReceipt> | null;
+    controller.signal.throwIfAborted();
+    if (!response.ok || body?.success !== true) {
+      throw new Error(body?.error || (saving ? '评论未确认保存，请重新加载核对。' : '评论读取失败，请重新加载。'));
+    }
+    if (!body.data || typeof body.data.revision !== 'string' || !body.data.revision) {
+      throw new Error('未收到评论版本，请重新加载确认。');
+    }
+    return body.data;
+  } catch (cause) {
+    if (controller.signal.aborted) {
+      throw new Error(saving ? '评论保存超时，请重新加载核对后再提交。' : '评论读取超时，请重新加载。');
+    }
+    throw cause;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
 export async function fetchXmtReviewComments(): Promise<{ comments: unknown[]; revision: string }> {
-  const host = requireXmtHost();
-  const response = await fetch(host.reviewCommentsUrl, { cache: 'no-store' });
-  if (!response.ok) {
-    throw new Error(`评论加载失败（HTTP ${response.status}）。`);
-  }
-  const body = await response.json() as XmtEnvelope<{ comments: unknown[]; revision: string }>;
-  if (!body.success || !Array.isArray(body.data?.comments)
-      || typeof body.data.revision !== 'string' || !body.data.revision) {
-    throw new Error('未读到完整评论或版本，请重新加载。');
-  }
-  return body.data;
+  const { comments, revision } = await requestReviewComments({ cache: 'no-store' });
+  if (!Array.isArray(comments)) throw new Error('未读到完整评论，请重新加载。');
+  return { comments, revision };
 }
 
 export async function saveXmtReviewComments(comments: unknown[], baseRevision: string): Promise<string> {
-  const host = requireXmtHost();
-  const response = await fetch(host.reviewCommentsUrl, {
+  const result = await requestReviewComments({
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': host.csrfToken },
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': requireXmtHost().csrfToken },
     body: JSON.stringify({ comments, base_revision: baseRevision }),
   });
-  if (!response.ok) {
-    const detail = await errorMessage(response);
-    throw new Error(detail ? String(detail) : `评论保存失败（HTTP ${response.status}）。`);
-  }
-  const body = await response.json() as XmtEnvelope<{ revision: string }>;
-  if (!body.success || typeof body.data?.revision !== 'string' || !body.data.revision) {
-    throw new Error('未收到评论保存版本，请重新加载确认。');
-  }
-  return body.data.revision;
+  return result.revision;
 }
 
 // ── 候选替换 / 素材检索 ────────────────────────────────────────────────────

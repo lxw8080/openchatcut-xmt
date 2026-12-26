@@ -5,6 +5,7 @@ import type { TimelineItem, TimelineState } from '../editor/types';
 import { useT } from '../i18n/locale';
 import { theme, themeAlpha } from '../theme';
 import {
+  MAX_TEXT_LENGTH,
   appendReviewReply,
   createReviewComment,
   removeReviewComment,
@@ -12,6 +13,7 @@ import {
   setReviewResolved,
   type ReviewComment,
 } from './reviewModel';
+import { useReviewDrafts } from './useReviewDrafts';
 import { loadReviewComments, saveReviewComments } from './reviewStore';
 import { CompositionReview } from './CompositionReview';
 import { xmtHost } from '../xmt/host';
@@ -36,6 +38,7 @@ export interface ReviewOpenRequest {
 
 interface ReviewPanelProps extends ReviewCommentsButtonProps {
   comments: ReviewComment[];
+  drafts: ReturnType<typeof useReviewDrafts>;
   busy: boolean;
   error: string;
   reload: () => void;
@@ -51,6 +54,7 @@ export function ReviewCommentsButton(props: ReviewCommentsButtonProps) {
   const [target, setTarget] = useState<ReviewOpenRequest | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const { comments, busy, error, commit, reload } = useStoredComments(props.projectId);
+  const drafts = useReviewDrafts(props.projectId);
   const openCount = comments.filter((comment) => !comment.resolved).length;
 
   useEffect(() => {
@@ -75,7 +79,7 @@ export function ReviewCommentsButton(props: ReviewCommentsButtonProps) {
         {openCount > 0 && <span style={countBadge}>{openCount}</span>}
       </button>
       {open && createPortal(
-        <ReviewPanel {...props} comments={comments} busy={busy} error={error} reload={reload}
+        <ReviewPanel {...props} drafts={drafts} comments={comments} busy={busy} error={error} reload={reload}
           target={target} anchorRef={buttonRef} commit={commit} onClose={() => setOpen(false)} />,
         document.body,
       )}
@@ -127,9 +131,7 @@ function useStoredComments(projectId: string) {
 function ReviewPanel(props: ReviewPanelProps) {
   const t = useT();
   const panelRef = useRef<HTMLDivElement>(null);
-  const [text, setText] = useState('');
-  const [replyingTo, setReplyingTo] = useState<string | null>(null);
-  const [reply, setReply] = useState('');
+  const { text, setText, reply, submitted } = props.drafts;
   const [position, setPosition] = useState({ left: 8, top: 8 });
   // 宿主没提供成片检查接口时整块不出现：按钮点了只会报错。
   const compositionReviewEnabled = Boolean(xmtHost()?.compositionReviewUrl);
@@ -177,15 +179,12 @@ function ReviewPanel(props: ReviewPanelProps) {
       selectedItem,
     );
     return props.commit([...props.comments, createReviewComment(anchor, text)])
-      .then((saved) => { if (saved) setText(''); });
+      .then((saved) => { if (saved) submitted(null); });
   };
   const addReply = (commentId: string) => props.commit(
     appendReviewReply(props.comments, commentId, reply),
   ).then((saved) => {
-    if (saved) {
-      setReply('');
-      setReplyingTo(null);
-    }
+    if (saved) submitted(commentId);
   });
 
   return (
@@ -198,9 +197,9 @@ function ReviewPanel(props: ReviewPanelProps) {
         <p style={{ margin: '8px 12px', color: theme.textDim, fontSize: 11 }}>
           下方包含生成时的审阅记录；编辑后的问题请运行成片检查。
         </p>}
-      <AddCommentForm text={text} setText={setText} busy={props.busy} onAdd={addComment} />
-      <CommentList {...props} comments={visible} replyingTo={replyingTo} reply={reply}
-        setReply={setReply} setReplyingTo={setReplyingTo} addReply={addReply} />
+      <AddCommentForm text={text} setText={setText} busy={props.busy || text.trim().length > MAX_TEXT_LENGTH} onAdd={addComment} />
+      {text.trim().length > MAX_TEXT_LENGTH && <div role="alert" style={errorRow}>评论不能超过 {MAX_TEXT_LENGTH} 个字符</div>}
+      <CommentList {...props} comments={visible} addReply={addReply} />
       {props.error && <div role="alert" style={errorRow}>{props.error}{' '}
         <button type="button" style={smallButton} onClick={props.reload}>{t('重新加载评论')}</button>
       </div>}
@@ -244,10 +243,6 @@ function AddCommentForm({ text, setText, busy, onAdd }: {
 }
 
 interface CommentListProps extends ReviewPanelProps {
-  replyingTo: string | null;
-  reply: string;
-  setReply: (value: string) => void;
-  setReplyingTo: (value: string | null) => void;
   addReply: (commentId: string) => Promise<void>;
 }
 
@@ -265,7 +260,8 @@ function CommentList(props: CommentListProps) {
 
 function CommentCard({ comment, ...props }: CommentListProps & { comment: ReviewComment }) {
   const t = useT();
-  const startReply = () => { props.setReplyingTo(comment.id); props.setReply(''); };
+  const { reply, replyingTo, setReplyingTo } = props.drafts;
+  const startReply = () => setReplyingTo(comment.id);
   return (
     <article style={{ ...commentCard, opacity: comment.resolved ? 0.58 : 1 }}>
       <button type="button" onClick={() => props.onSeek(comment.anchor.frame)} style={anchorButton}>
@@ -274,8 +270,11 @@ function CommentCard({ comment, ...props }: CommentListProps & { comment: Review
       </button>
       <p style={{ margin: '7px 0', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>{comment.text}</p>
       {comment.replies.map((entry) => <div key={entry.id} style={replyRow}>{entry.text}</div>)}
-      {props.replyingTo === comment.id && (
-        <ReplyForm {...props} commentId={comment.id} />
+      {replyingTo === comment.id && (
+        <>
+          <ReplyForm {...props} commentId={comment.id} busy={props.busy || reply.trim().length > MAX_TEXT_LENGTH} />
+          {reply.trim().length > MAX_TEXT_LENGTH && <div role="alert" style={errorRow}>回复不能超过 {MAX_TEXT_LENGTH} 个字符</div>}
+        </>
       )}
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
         <button type="button" onClick={startReply} style={smallButton}>{t('回复')}</button>
@@ -293,12 +292,16 @@ function CommentCard({ comment, ...props }: CommentListProps & { comment: Review
   );
 }
 
-function ReplyForm({ commentId, reply, setReply, addReply, busy }: CommentListProps & { commentId: string }) {
+function ReplyForm({ commentId, drafts: { reply, setReply }, addReply, busy }: CommentListProps & { commentId: string }) {
   const t = useT();
   return (
     <div style={{ display: 'flex', gap: 6, marginTop: 7 }}>
       <input autoFocus value={reply} onChange={(event) => setReply(event.target.value)}
-        onKeyDown={(event) => { if (event.key === 'Enter' && reply.trim()) void addReply(commentId); }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing && !busy && reply.trim()) {
+            void addReply(commentId);
+          }
+        }}
         placeholder={t('输入回复')} style={replyInput} />
       <button type="button" disabled={busy || !reply.trim()} onClick={() => void addReply(commentId)} style={smallButton}>
         {t('回复')}
